@@ -10,8 +10,7 @@
 
 **[中文](README.md) · [English](README.en.md)**
 
-DSH plugin that drives a **running** Godot 4.x game through its in-game TCP interaction server — 17 `godot_*` tools for scene inspection, input injection, screenshots, `eval`, headless runs and project-file edits.
-
+DSH Plugin: Enables interaction with Godot 4.x through TCP server; 17 tools covering scene inspection, scene building, input injection, screenshotting, eval, headless running, and project file editing.
 
 > **This is a fix fork of [Smalldy/godot-bridge](https://github.com/Smalldy/godot-bridge).** Not affiliated with the upstream author.
 
