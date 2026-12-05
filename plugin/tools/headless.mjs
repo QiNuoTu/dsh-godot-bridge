@@ -1,0 +1,193 @@
+/**
+ * godot-bridge — 工具定义：无头工具（3 个）
+ * ===============================================
+ * 描述文本按原样保留（模型看到的能力说明不能变），这里只做聚合。
+ * 所有横切关注点（参数形状转换、lossless-JSON 清洗、运行时前置检查、
+ * 异常兜底）由 lib/tool-wrapper.mjs 的 defineTool 统一承担。
+ */
+
+import { existsSync } from 'node:fs'
+import { classifyProbe, evalTimeoutResult } from '../debug-guard.mjs'
+import { COMMANDS, GODOT_PATH_GUIDANCE, HEADLESS_OPS, PORT } from '../lib/constants.mjs'
+import {
+  getSection,
+  inputEventObject,
+  keyToGodotKeycode,
+  removeSectionKey,
+  serializeGodotValue,
+  setSectionKey,
+} from '../lib/godot-format.mjs'
+import { engineWriter, godot, setGodot } from '../lib/state.mjs'
+
+/**
+ * @param {Function} defineTool 由 makeDefineTool(rt) 生成
+ * @param {object}   rt         createRuntime() 的能力集合
+ * @returns {Array}  官方工具定义数组
+ */
+export function createHeadlessTools(defineTool, rt) {
+  return [
+    defineTool({
+      name: 'godot_run_headless',
+      description: 'Run the Godot project (or a scene, or a test script) headlessly as a NON-INTERACTIVE batch run, through the unconfined subprocess service: `godot --headless --path <project> [--quit-after N] [--script <script.gd>]`. This is the safe tool for "headlessly run scenes / main-loop logic / tests and hand back stdout-stderr" — it SOLELY spawns Godot via the unconfined subprocess service, so Godot\'s user:// log writes never hit the file sandbox (unlike launching godot --headless through pwsh/bash, which crashes it with signal 11). IMPORTANT: pass --quit-after (Godot-bundled arg that quits after N frames) or use a script that calls get_tree().quit(), otherwise a headless scene loops forever and this tool kills it on timeout. Returns stdout, stderr, exit code, and a sandbox-crash diagnosis when applicable.',
+      properties: {
+        project_path: { type: 'string', description: 'Godot project path (default: current session workspace)' },
+        scene: { type: 'string', description: 'Optional scene to run relative to the project, e.g. scenes/main/main_menu.tscn' },
+        script: { type: 'string', description: 'Optional GDScript (project-relative; with or without res:// prefix) to run instead of the project, e.g. tests/run_logic.gd. The script must call get_tree().quit() when done.' },
+        quit_after: { type: 'number', description: 'Forward `--quit-after N` to Godot: quit after N frames (Godot 4.x). Use this for a bounded main-loop smoke test.' },
+        timeout_ms: { type: 'number', description: 'How long to wait for the run before killing it (default 30000).' },
+        godot_path: { type: 'string', description: 'Godot executable. Default: the godotPath setting, then the godot command on PATH.' },
+      },
+      timeoutMs: 130000,
+      async execute(args, exec) {
+        const root = await rt.getWorkspaceRoot(exec)
+        const projectPath = args.project_path || root
+        if (!projectPath) return { error: 'project_path is required (workspace root unavailable)' }
+        const gp = await rt.resolveGodotPath(args.godot_path)
+        if (!gp) return { error: GODOT_PATH_GUIDANCE }
+        const argv = [gp, '--headless', '--path', projectPath]
+        if (args.quit_after && Number(args.quit_after) > 0) argv.push('--quit-after', String(Math.floor(Number(args.quit_after))))
+        if (args.scene) argv.push(String(args.scene))
+        if (args.script) {
+          const script = String(args.script)
+          if (args.scene) return { error: 'pass either scene or script, not both' }
+          argv.push('--script', script.startsWith('res://') ? script : 'res://' + script.replace(/^res:\/\//, ''))
+        }
+        // 有界运行：没有退出机制的无头场景会永久循环，runtime 会把进程与
+        // 截止时间赛跑、超时终止，保证工具总能返回。
+        const res = await rt.runHeadlessBounded(
+          argv, projectPath, Math.max(1, Number(args.timeout_ms) || 30000), exec.signal,
+        )
+        if (res.spawnError) return { error: 'headless spawn failed: ' + res.spawnError }
+        const diagnosis = rt.diagnoseCrash(res.out, res.err)
+        // Lossless-JSON hardening: the DSH tool layer snapshots the returned
+        // object property-by-property and rejects ANY `undefined` property
+        // ("value is not lossless JSON") — unlike JSON.stringify, which would
+        // silently drop it. It also rejects non-finite numbers and -0. Never
+        // leave a field as undefined / NaN / -0 here.
+        let exitCode = null
+        if (typeof res.exitCode === 'number' && Number.isFinite(res.exitCode)) {
+          exitCode = Object.is(res.exitCode, -0) ? 0 : res.exitCode
+        }
+        const result = {
+          success: !res.timedOut && exitCode === 0,
+          timed_out: res.timedOut,
+          project_path: projectPath,
+          exit_code: exitCode,
+          argv: argv,
+          stdout: res.out,
+          stderr: res.err,
+          ...(diagnosis || {}),
+        }
+        if (res.timedOut) {
+          result.note = 'The headless run did not exit within the timeout and was killed. Add --quit-after to bound a scene/main-loop run, or make the script call get_tree().quit().'
+        }
+        return result
+      },
+    }),
+
+    defineTool({
+      name: 'godot_headless_op',
+      description: 'Run a headless Godot static operation (no running game needed): spawns `godot --headless --path <project> --script godot_operations.gd <operation> <paramsJson>`. Operations: create_scene, add_node, load_sprite, export_mesh_library, save_scene, get_uid, resave_resources, read_scene (parse a .tscn to JSON), modify_node, remove_node, attach_script, create_resource, manage_resource, manage_scene_signals, manage_theme_resource, manage_scene_structure.',
+      required: ['operation'],
+      properties: {
+        operation: { type: 'string', enum: HEADLESS_OPS, description: 'Operation to run' },
+        params: { type: 'object', additionalProperties: true, description: 'Operation parameters (project-relative paths; see godot_operations.gd)' },
+        project_path: { type: 'string', description: 'Godot project path (default: current session workspace)' },
+        godot_path: { type: 'string', description: 'Godot executable (default: the godotPath setting, then the godot command on PATH)' },
+        ops_script: { type: 'string', description: 'Override path to godot_operations.gd' },
+      },
+      timeoutMs: 60000,
+      async execute(args, exec) {
+        const root = await rt.getWorkspaceRoot(exec)
+        const projectPath = args.project_path || root
+        if (!projectPath) return { error: 'project_path is required (workspace root unavailable)' }
+        const gp = await rt.resolveGodotPath(args.godot_path)
+        if (!gp) return { error: GODOT_PATH_GUIDANCE }
+        const ops = await rt.resolveScriptFile('godot_operations.gd', args.ops_script)
+        const res = await rt.runHeadless(gp, projectPath, ops, [String(args.operation), JSON.stringify(args.params || {})], exec.signal)
+        if (res.spawnError) return { error: 'headless spawn failed: ' + res.spawnError }
+        const text = (res.out || '').trim()
+        let parsed = null
+        let producedJson = false
+        const sj = text.indexOf('SCENE_JSON_START')
+        if (sj >= 0) {
+          producedJson = true
+          const start = sj + 'SCENE_JSON_START'.length
+          const end = text.indexOf('SCENE_JSON_END', start)
+          if (end > start) {
+            const raw = text.slice(start, end).trim()
+            try { parsed = JSON.parse(raw) } catch (e) {}
+          }
+        }
+        if (parsed === null && text && (text[0] === '{' || text[0] === '[')) {
+          try { parsed = JSON.parse(text) } catch (e) {}
+        }
+        // stderr may carry benign dependency-load warnings (scene scripts
+        // referencing autoloads fail to compile in headless script mode);
+        // fail only when the operation produced no usable output.
+        const failed = res.err.indexOf('Failed to') >= 0 && !producedJson && parsed === null
+        const diagnosis = rt.diagnoseCrash(res.out, res.err)
+        return {
+          success: !failed && res.exitCode === 0,
+          operation: args.operation,
+          project_path: projectPath,
+          exit_code: res.exitCode,
+          output: parsed !== null ? parsed : res.out,
+          stderr: res.err,
+          ...(diagnosis || {}),
+        }
+      },
+    }),
+
+    defineTool({
+      name: 'godot_validate_script',
+      description: 'Headlessly compile-check one GDScript file: `godot --headless --path <project> --script validate_script.gd <res://path>`. Returns { valid, script_path, error_count, errors: [{message, file, line}] }.',
+      required: ['script_path'],
+      properties: {
+        script_path: { type: 'string', description: 'GDScript path relative to project, e.g. scripts/player.gd' },
+        project_path: { type: 'string', description: 'Godot project path (default: current session workspace)' },
+        godot_path: { type: 'string', description: 'Godot executable (default: the godotPath setting, then the godot command on PATH)' },
+        validate_script: { type: 'string', description: 'Override path to validate_script.gd' },
+      },
+      timeoutMs: 60000,
+      async execute(args, exec) {
+        const root = await rt.getWorkspaceRoot(exec)
+        const projectPath = args.project_path || root
+        if (!projectPath) return { error: 'project_path is required (workspace root unavailable)' }
+        const scriptPath = String(args.script_path || '')
+        if (!/\.gd$/i.test(scriptPath)) return { error: 'validate_script only checks GDScript (.gd) files' }
+        const gp = await rt.resolveGodotPath(args.godot_path)
+        if (!gp) return { error: GODOT_PATH_GUIDANCE }
+        const vs = await rt.resolveScriptFile('validate_script.gd', args.validate_script)
+        const res = await rt.runHeadless(gp, projectPath, vs, ['res://' + scriptPath.replace(/^res:\/\//, '')], exec.signal)
+        if (res.spawnError) return { error: 'headless spawn failed: ' + res.spawnError }
+        const diagnosis = rt.diagnoseCrash(res.out, res.err)
+        const errors = []
+        const lines = (res.err || '').split(/\r?\n/)
+        const locRe = /\((res:\/\/.+):(\d+)\)/
+        for (let i = 0; i < lines.length; i++) {
+          const m = lines[i].match(/SCRIPT ERROR:\s*(.+?)\s*$/)
+          if (!m) continue
+          const message = m[1].replace(/^Parse Error:\s*/, '')
+          let file = null
+          let line = null
+          for (const j of [i + 1, i]) {
+            if (j >= lines.length) continue
+            const loc = lines[j].match(locRe)
+            if (loc) { file = loc[1]; line = parseInt(loc[2], 10); break }
+          }
+          errors.push({ message: message, file: file, line: line })
+        }
+        return {
+          valid: errors.length === 0,
+          script_path: scriptPath,
+          error_count: errors.length,
+          errors: errors,
+          exit_code: res.exitCode,
+          stderr: res.err,
+          ...(diagnosis || {}),
+        }
+      },
+    }),
+  ]
+}

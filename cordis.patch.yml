@@ -1,0 +1,5 @@
+# dsh-godot-bridge bundle layer: register the tool plugin row.
+# Install with: dsh plugin --profile web add github:QiNuoTu/dsh-godot-bridge
+- insert:
+    - id: tool-dsh-godot-bridge
+      name: dsh-godot-bridge

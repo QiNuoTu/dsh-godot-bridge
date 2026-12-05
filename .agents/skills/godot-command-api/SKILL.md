@@ -1,0 +1,107 @@
+---
+name: godot-command-api
+description: dsh-godot-bridge 的 godot_command 参数参考与失败处置——每个游戏内命令实际读取哪些参数键、参数类型约定（颜色/向量/节点路径）、哪些默认值会改场景、哪些失败是静默的。当你需要发出 godot_command、被 Unknown action / bridge timeout / result:null 卡住、或不确定某个命令该传什么键时使用。
+whenToUse: 调用 godot_command 前后；遇到命令无响应、参数被忽略、场景里多出意料之外的节点、eval 返回 null、Unknown XXX action 报错时。不用于 godot_run_headless / godot_headless_op 的用法（那是另一条通道，见文末「通道选择」）。
+---
+
+# godot_command 参数参考
+
+`godot_command` 是一条 **socket 命令通道**，不是 RPC 框架：服务端在游戏进程里解析 JSON，
+按 `command` 分发，从 `params` 字典里按键取值。**键名错了不会报错，只会被当成没传**，
+于是命令带着默认值执行——这是本插件绝大多数「诡异行为」的来源。
+
+## 用法
+
+1. 先查 `references/parameters.md` 找到命令，确认**服务端实际读取的键名**。
+2. 按「参数类型约定」组装值，不要凭直觉传字符串。
+3. 发出后用返回值判断：`{"error": ...}` 是明确失败；`{"success": true, "result": null}` 要当作可疑。
+
+## 三条硬规则
+
+**① 不要给未知键。** 服务端只读它认识的名字。多传的键被静默忽略，少传的键走默认值。
+如果命令行为与预期不符，第一件事是核对键名拼写，而不是重启实例。
+
+**② 会改场景的命令必须显式给 action。** `viewport` 和 `environment` 曾经默认
+`action=create` / `action=set`，一次不带参数的探测就会在场景树里留下
+`@SubViewportContainer@N` / `@WorldEnvironment@N`。现在两者缺 action 会直接返回
+`action is required` 并列出可用动作——**看到这个错误不要去重试**，那是设计如此。
+
+**③ timeout 不等于实例死了。** 服务端单连接、单请求串行。超时前先区分：
+- 返回 `diagnosis: "sandbox-crash"` → 启动通道错了（用了 shell），换 `godot_*` 工具重跑
+- 返回 `diagnosis: "unresponsive"` → 端口有人应答但不应答协议，实例可能卡在某个 handler
+- 返回 `diagnosis: "debugger-trap"` → 脚本错误进了本地调试器
+- 什么都没返回 → 可能只是命令真的慢（`screenshot` / `eval` / `await_signal` 天然慢），
+  先调大 `timeout_ms` 再判断
+
+## 参数类型约定
+
+| 类型 | 正确写法 | 会被静默拒绝的写法 |
+| --- | --- | --- |
+| 颜色 | `{"r":1,"g":0,"b":0,"a":1}`（0..1）· `[1,0,0]` · `"#ff0000"` 或 `"ff0000"` | `{"r":255,...}`（0..255 会被当成 0..1） |
+| 向量 | `{"x":1,"y":2,"z":0}` | `[1,2,0]`（除非该命令专门支持数组） |
+| 节点路径 | `/root/Main/Player`（绝对路径，从 `get_tree().root` 起算） | `Main/Player`、`res://...` |
+| 布尔 | `true` / `false` | `"true"`（字符串真值） |
+
+颜色问题以前更严重：`debug_draw` 收到 `color: "ff0000"` 时会在类型断言处中止，
+`_send_response` 根本没执行，客户端只看到 timeout——现在改为显式解析并返回可读错误。
+
+## 已知限制
+
+**`await_signal` 是三段式，客户端不替你轮询。**
+
+1. `godot_command(await_signal, {node_path, signal_name, timeout})`
+   → 立刻返回 `{pending: true, token: "ws..."}`
+2. 施加动作——可以是另一条命令，也可以与第 1 步并发发出
+3. `godot_command(await_signal_poll, {token})`
+   → `{pending: false, received: true, args: [6]}` 或 `{pending: false, timeout: true}`
+
+`args` 是信号触发时携带的实参（按位置），所以带参信号也能拿到值，不只是
+"响了一声"。上限 4 个参数；尾部填充的 null 会被裁掉，因此 `pressed()` 返回
+`args: []`，`score_changed(6)` 返回 `args: [6]`。
+
+轮询必须由你发起，且要在 `timeout` 秒内完成：等待项由服务端按 deadline 回收，
+超时后再 poll 会得到 `{success: true, expired: true}`——那不是错误，是告诉你
+这个 token 已经作废了，需要重新注册。
+
+**升级插件后，正在运行的旧实例不会自动更新。** autoload 是磁盘上的文件，
+重装插件只改文件，不改已经在跑的进程。服务端在 `get_instance_info` 里上报
+`protocol`；插件连到协议过低的实例时会**明确报错**，而不是假装接管成功。
+遇到它：在编辑器按 F8 停掉运行中的项目（或游戏内退出），再 `godot_run_project`
+一次——它会重写 `autoload/mcp_interaction_server.gd`。
+
+排查这类"命令发了但服务端没反应"的问题时，注意区分：`await_signal` 的回调
+如果 arity 不足会**静默不触发**（Godot 在 emit 期按参数个数匹配），表现为
+poll 永远 pending。回归脚本 `scripts/test/signal_arity.gd` 覆盖了这个形态。
+
+**`eval` 运行在一个游离的 Node 里，不是你的场景节点。** `$Player.name`、`self` 都不成立，
+会静默得到 `null`（现在 null 会带一条 `note` 提示）。正确写法：
+
+```gdscript
+get_tree().current_scene.get_node("Player").name
+```
+
+**`manage_group` 有两个查询动词，别混用。**
+`get_groups` 要 `node_path`（查单个节点属于哪些组）；
+`list` 不要 `node_path`（列出全局所有组及成员）。
+
+**`ui_text` 支持可编辑控件与只读标签**：`LineEdit` / `TextEdit` / `RichTextLabel` /
+`Label` / `Button`。`append` 对 `RichTextLabel` 走 `append_text`，对其他走文本拼接。
+
+**`find_nodes_by_class` 的主键是 `class_name`。** `class` 作为别名也接受（因为直觉上会这么拼），
+但两者同时给时以 `class_name` 为准。
+
+## 通道选择（别用错工具）
+
+| 目标 | 工具 | 代价 |
+| --- | --- | --- |
+| 持续驱动一个跑起来的游戏 | `godot_run_project` + `godot_command` | 有窗口，占用端口 |
+| 跑一次场景/逻辑/测试并拿 stdout | `godot_run_headless` | 无窗口，**必须有退出机制**（`--quit-after` 或 `quit()`） |
+| 一次性改 .tscn / 资源 | `godot_headless_op` | 无需运行游戏 |
+
+`godot_run_headless` 不传 `--quit-after` 又没脚本退出，会跑满 `timeout_ms` 后被强杀，
+返回 `timed_out: true`，这不是崩溃。
+
+## 参考
+
+- `references/parameters.md` — 101 个命令的完整参数索引（由服务端源码机械提取）
+- 源码即事实：`plugin/mcp_interaction_server.gd` 的 dispatch 与各 `_cmd_*` 函数
