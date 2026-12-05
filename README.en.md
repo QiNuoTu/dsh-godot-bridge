@@ -19,7 +19,7 @@ DSH Plugin: Enables interaction with Godot 4.x through TCP server; 17 tools cove
 | | |
 |---|---|
 | DSH | **≥ 0.2.2 incl. rc, < 0.3.0** |
-| Godot | 4.x (tested on 4.4.1) |
+| Godot | 4.x (tested on 4.7.2) |
 | Node | ≥ 18 |
 
 ## Install
