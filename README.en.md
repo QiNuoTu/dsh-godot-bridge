@@ -3,7 +3,7 @@
 # dsh-godot-bridge
 
 [![version](https://img.shields.io/badge/version-0.1.5-58a6ff?style=flat-square)](https://github.com/QiNuoTu/dsh-godot-bridge/releases)
-[![DSH](https://img.shields.io/badge/DSH-%3E0.2.2%20%3C0.3.0-1f6feb?style=flat-square)](https://github.com/deepseek-ai/deepseek-harness)
+[![DSH](https://img.shields.io/badge/DSH-0.2.2%20~%200.3.0-1f6feb?style=flat-square)](https://github.com/deepseek-ai/deepseek-harness)
 [![Godot](https://img.shields.io/badge/Godot-4.x-478cbf?style=flat-square&logo=godotengine&logoColor=white)](https://godotengine.org)
 [![license](https://img.shields.io/badge/license-MIT-3fb950?style=flat-square)](LICENSE)
 [![based on](https://img.shields.io/badge/based%20on-Smalldy%2Fgodot--bridge-8b949e?style=flat-square)](https://github.com/Smalldy/godot-bridge)
@@ -19,7 +19,7 @@ DSH plugin that drives a **running** Godot 4.x game through its in-game TCP inte
 
 | | |
 |---|---|
-| DSH | **> 0.2.2, < 0.3.0** |
+| DSH | **≥ 0.2.2 incl. rc, < 0.3.0** |
 | Godot | 4.x (tested on 4.4.1) |
 | Node | ≥ 18 |
 
