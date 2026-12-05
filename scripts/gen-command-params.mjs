@@ -1,13 +1,16 @@
 /**
- * 从 mcp_interaction_server.gd 生成 godot_command 参数索引。
+ * 从 mcp_interaction_server.gd 生成两样东西，事实来源只有一个：
  *
- * 事实来源是服务端的 dispatch（`match command:`）与各 `_cmd_*` 函数体里
- * 实际读取的 `params.get(...)` / `params.has(...)` / `params[...]`，
- * 而不是任何人工维护的文档——键名错了命令不会报错、只会走默认值，
- * 所以这份索引必须能随源码重新生成。
+ *   1. `.agents/skills/godot-command-api/references/parameters.md`
+ *      —— 按 action 分组的参数索引 + 枚举值清单
+ *   2. `plugin/mcp_interaction_server.gd` 里 `# BEGIN/END GENERATED ACTIONS`
+ *      之间的 `ACTION_SETS` 常量
+ *      —— 未知 action 报错时直接列出合法值
  *
- * 用法：node scripts/gen-command-params.mjs   （或 npm run docs:params）
- * 输出：.agents/skills/godot-command-api/references/parameters.md
+ * 以前这两处各自失守：文档只有参数键（没有动作值），报错只有动作名（没有文档）。
+ * 把两者接到同一份提取结果上，就不会再出现「照文档查还是查不到」。
+ *
+ * 用法：npm run docs:params
  */
 
 import fs from 'node:fs'
@@ -21,19 +24,18 @@ const OUT = path.join(ROOT, '.agents', 'skills', 'godot-command-api', 'reference
 const src = fs.readFileSync(GD, 'utf8')
 const lines = src.split('\n')
 
-// 1. dispatch 的 match command 块
-const startIdx = lines.findIndex(function (l) { return l.includes('match command:') })
-if (startIdx < 0) {
-  console.error('未找到 dispatch 的 `match command:`，服务端结构可能变了')
-  process.exit(1)
-}
+const indentOf = (l) => l.match(/^\t*/)[0].length
+const isBlank = (l) => l.trim() === ''
+
+// ---------------------------------------------------------------- dispatch
+const startIdx = lines.findIndex((l) => l.includes('match command:'))
+if (startIdx < 0) throw new Error('未找到 dispatch 的 `match command:`')
 let endIdx = lines.length
 for (let i = startIdx + 1; i < lines.length; i++) {
   if (/^\t\S/.test(lines[i]) || /^\S/.test(lines[i])) { endIdx = i; break }
 }
 const dispatch = lines.slice(startIdx + 1, endIdx)
 
-// 2. 命令 -> 处理函数
 const routes = []
 for (let i = 0; i < dispatch.length; i++) {
   const m = dispatch[i].match(/^\t\t"([a-z_0-9]+)":\s*$/)
@@ -45,46 +47,182 @@ for (let i = 0; i < dispatch.length; i++) {
   }
 }
 
-// 3. 函数体里的参数键
 function bodyOf(fn) {
-  const s = lines.findIndex(function (l) { return l.startsWith('func ' + fn + '(') })
-  if (s < 0) return ''
+  const s = lines.findIndex((l) => l.startsWith('func ' + fn + '('))
+  if (s < 0) return null
   let e = lines.length
   for (let i = s + 1; i < lines.length; i++) if (lines[i].startsWith('func ')) { e = i; break }
-  return lines.slice(s, e).join('\n')
+  return lines.slice(s, e)
 }
 
-const KEY = /params\.(?:get|has)\(\s*"([a-z_0-9]+)"|params\[\s*"([a-z_0-9]+)"\s*\]/g
-const rows = routes.map(function (r) {
-  const body = bodyOf(r.fn)
-  const keys = []
-  const re = new RegExp(KEY.source, 'g')
+const KEY_RE = /params\.(?:get|has)\(\s*"([a-z_0-9]+)"|params\[\s*"([a-z_0-9]+)"\s*\]/g
+function keysIn(block) {
+  const out = []
+  const text = block.join('\n')
+  const re = new RegExp(KEY_RE.source, 'g')
   let m
-  while ((m = re.exec(body)) !== null) {
+  while ((m = re.exec(text)) !== null) {
     const k = m[1] || m[2]
-    if (k && !keys.includes(k)) keys.push(k)
+    if (k && !out.includes(k)) out.push(k)
   }
-  return { command: r.command, fn: r.fn, keys: keys }
-})
+  return out
+}
 
-// 4. 输出
-const table = rows.map(function (r) {
-  return '| `' + r.command + '` | ' + (r.keys.length ? r.keys.map(function (k) { return '`' + k + '`' }).join(' · ') : '—') + ' |'
-})
+// 按 action 切分：match 块 + if action == 链
+function splitActions(body) {
+  const result = []
+  const mi = body.findIndex((l) => /^\t+match\s+action\s*:/.test(l))
+  if (mi >= 0) {
+    const base = indentOf(body[mi])
+    let cur = null
+    for (let i = mi + 1; i < body.length; i++) {
+      const l = body[i]
+      if (isBlank(l)) { if (cur) cur.block.push(l); continue }
+      const ind = indentOf(l)
+      if (ind <= base) break
+      const m = l.match(/^\t+"([a-z_0-9]+)"\s*:/)
+      if (m && ind === base + 1) {
+        cur = { name: m[1], block: [l] }
+        result.push(cur)
+        continue
+      }
+      if (cur) cur.block.push(l)
+    }
+  }
+  for (let i = 0; i < body.length; i++) {
+    const m = body[i].match(/^\t+(?:if|elif)\s+action\s*==\s*"([a-z_0-9]+)"/)
+    if (m && !result.some((r) => r.name === m[1])) {
+      const base = indentOf(body[i])
+      const block = [body[i]]
+      for (let j = i + 1; j < body.length; j++) {
+        if (isBlank(body[j])) { block.push(body[j]); continue }
+        if (indentOf(body[j]) <= base) break
+        block.push(body[j])
+      }
+      result.push({ name: m[1], block })
+    }
+  }
+  return result.map((r) => ({ name: r.name, keys: keysIn(r.block) }))
+}
 
-const md = [
-  '# godot_command 参数索引（自动生成，勿手改）',
-  '',
-  '> 由 `scripts/gen-command-params.mjs` 从 `plugin/mcp_interaction_server.gd` 的',
-  '> dispatch 与各 `_cmd_*` 函数体提取，反映**服务端实际读取的键名**。',
-  '> 服务端改动后运行 `npm run docs:params` 重新生成。',
-  '',
-  '| command | 服务端读取的参数键 |',
-  '| --- | --- |',
-  ...table,
-  '',
-].join('\n')
+// 枚举：match gi_type: / match effect_type: 之类（排除 action）
+function extractEnums(body) {
+  const out = []
+  for (let i = 0; i < body.length; i++) {
+    const m = body[i].match(/^\t+match\s+(\w+)\s*:/)
+    if (!m) continue
+    const v = m[1]
+    if (v === 'action') continue
+    if (!/(type|kind|mode|flag)$/.test(v)) continue
+    const base = indentOf(body[i])
+    const values = []
+    for (let j = i + 1; j < body.length; j++) {
+      const l = body[j]
+      if (isBlank(l)) continue
+      if (indentOf(l) <= base) break
+      const vm = l.match(/^\t+"([a-z_0-9]+)"\s*:/)
+      if (vm) values.push(vm[1])
+    }
+    if (values.length >= 2) out.push({ name: v, values })
+  }
+  return out
+}
 
+// ---------------------------------------------------------------- 采集
+const schema = []
+for (const r of routes) {
+  const body = bodyOf(r.fn)
+  if (!body) continue
+  schema.push({
+    command: r.command,
+    actions: splitActions(body),
+    topKeys: keysIn(body),
+    enums: extractEnums(body),
+  })
+}
+
+// ---------------------------------------------------------------- 文档
+const md = []
+md.push('# godot_command 参数与动作索引（自动生成，勿手改）')
+md.push('')
+md.push('> 由 `scripts/gen-command-params.mjs` 从 `plugin/mcp_interaction_server.gd` 提取：')
+md.push('> dispatch 决定命令，`match action:` / `if action ==` 决定合法动作，')
+md.push('> 各分支内实际读取的 `params.get(...)` 决定键名。服务端改动后运行 `npm run docs:params`。')
+md.push('')
+md.push('报错里的 `actions` 数组与本文档同源，所以「文档写什么、报错就说什么」。')
+md.push('')
+
+const withActions = schema.filter((s) => s.actions.length > 0)
+const plain = schema.filter((s) => s.actions.length === 0)
+
+md.push('## 带 action 的命令')
+md.push('')
+for (const s of withActions) {
+  md.push('### `' + s.command + '`')
+  md.push('')
+  md.push('| action | 该动作读取的键 |')
+  md.push('| --- | --- |')
+  for (const a of s.actions) {
+    md.push('| `' + a.name + '` | ' + (a.keys.length ? a.keys.map((k) => '`' + k + '`').join(' · ') : '—') + ' |')
+  }
+  md.push('')
+}
+
+md.push('## 不带 action 的命令')
+md.push('')
+md.push('| command | 读取的键 |')
+md.push('| --- | --- |')
+for (const s of plain) {
+  md.push('| `' + s.command + '` | ' + (s.topKeys.length ? s.topKeys.map((k) => '`' + k + '`').join(' · ') : '—') + ' |')
+}
+md.push('')
+
+const withEnums = schema.filter((s) => s.enums.length > 0)
+if (withEnums.length > 0) {
+  md.push('## 枚举值')
+  md.push('')
+  md.push('这些参数只接受下列值，拼错会得到 `Unknown ... type` 之类的报错：')
+  md.push('')
+  md.push('| command | 参数 | 合法值 |')
+  md.push('| --- | --- | --- |')
+  for (const s of withEnums) {
+    for (const e of s.enums) {
+      md.push('| `' + s.command + '` | `' + e.name + '` | ' + e.values.map((v) => '`' + v + '`').join(' · ') + ' |')
+    }
+  }
+  md.push('')
+}
+
+// ---------------------------------------------------------------- GDScript
+const map = {}
+for (const s of withActions) map[s.command] = s.actions.map((a) => a.name)
+const sortedCmds = Object.keys(map).sort()
+
+const gdLines = ['const ACTION_SETS: Dictionary = {']
+for (const cmd of sortedCmds) {
+  gdLines.push('\t"' + cmd + '": [' + map[cmd].map((a) => '"' + a + '"').join(', ') + '],')
+}
+gdLines.push('}')
+
+// ---------------------------------------------------------------- 写入
 fs.mkdirSync(path.dirname(OUT), { recursive: true })
-fs.writeFileSync(OUT, md, 'utf8')
-console.log('命令数: ' + rows.length + '，已写入 ' + path.relative(ROOT, OUT))
+fs.writeFileSync(OUT, md.join('\n'), 'utf8')
+
+const BEGIN = '# BEGIN GENERATED ACTIONS'
+const END = '# END GENERATED ACTIONS'
+const bi = src.indexOf(BEGIN)
+const ei = src.indexOf(END)
+if (bi < 0 || ei < 0) throw new Error('mcp_interaction_server.gd 里缺少 GENERATED ACTIONS 标记区')
+
+const head = src.slice(0, bi)
+const tail = src.slice(ei + END.length)
+const block = BEGIN + ' — 由 npm run docs:params 生成，勿手改\n'
+  + '# 每个命令的合法 action，用于 Unknown action 报错时直接列出来。\n'
+  + gdLines.join('\n') + '\n'
+  + END
+fs.writeFileSync(GD, head + block + tail, 'utf8')
+
+console.log('命令: ' + schema.length + '（带 action: ' + withActions.length + '，无 action: ' + plain.length + '）')
+console.log('ACTION_SETS: ' + sortedCmds.length + ' 条')
+console.log('枚举表: ' + withEnums.reduce((n, s) => n + s.enums.length, 0) + ' 项')
+console.log('写入 ' + path.relative(ROOT, OUT))

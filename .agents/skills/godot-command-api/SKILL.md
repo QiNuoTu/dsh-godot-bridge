@@ -103,5 +103,5 @@ get_tree().current_scene.get_node("Player").name
 
 ## 参考
 
-- `references/parameters.md` — 101 个命令的完整参数索引（由服务端源码机械提取）
+- `references/parameters.md` — 102 个命令的索引：**按 action 分组**列出各自的键，另附枚举值表（由服务端源码机械提取，与报错里的 `actions` 同源）
 - 源码即事实：`plugin/mcp_interaction_server.gd` 的 dispatch 与各 `_cmd_*` 函数

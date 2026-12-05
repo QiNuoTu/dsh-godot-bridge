@@ -418,17 +418,65 @@ func _send_response_raw(data: Dictionary) -> void:
 # --- Unknown-action helper ---
 # 各命令的合法 action 列表。报错时直接列出来，省得调用方翻 5000 行源码。
 # 只收录已核实的命令；表里没有的命令会退化为"去查参数索引"的指引。
+# BEGIN GENERATED ACTIONS — 由 npm run docs:params 生成，勿手改
+# 每个命令的合法 action，用于 Unknown action 报错时直接列出来。
 const ACTION_SETS: Dictionary = {
-	"animation_control": ["start", "stop", "seek", "queue", "set_speed", "set_target", "get_info", "add"],
-	"physics_2d": ["ray", "overlap", "point_query", "shape_query"],
+	"animation_control": ["seek", "queue", "set_speed", "stop", "get_info"],
+	"animation_tree": ["travel", "set_param", "get_state"],
+	"audio_bus_layout": ["list", "add", "remove", "set_send"],
+	"audio_effect": ["list", "add", "remove", "configure"],
+	"audio_play": ["play", "stop", "pause", "resume"],
+	"audio_spatial": ["get_info"],
+	"bone_pose": ["list", "get", "set"],
+	"camera_attributes": ["get"],
+	"canvas": ["create_layer", "create_modulate", "configure"],
+	"canvas_draw": ["clear"],
+	"csg": ["create", "configure"],
+	"debug_draw": ["line", "sphere", "box", "clear"],
+	"environment": ["get"],
+	"gridmap": ["set_cell", "get_cell", "clear", "get_used"],
+	"input_action": ["set_strength", "add_action", "remove_action", "list"],
+	"input_state": ["query", "warp_mouse", "set_mouse_mode"],
 	"light_2d": ["create_point", "create_directional", "create_occluder"],
 	"light_3d": ["create", "configure"],
-	"canvas": ["create_layer", "create_modulate", "configure"],
-	"script": ["get_source", "attach", "detach"],
+	"locale": ["get", "set", "translate"],
+	"manage_group": ["add", "remove", "get_groups", "list", "clear_group"],
+	"multimesh": ["create", "set_instance", "get_info"],
+	"multiplayer": ["create_server", "create_client", "disconnect", "status"],
+	"navigation_3d": ["create", "bake"],
+	"parallax": ["create_background", "add_layer", "configure"],
+	"path_2d": ["create", "add_point", "get_points"],
+	"path_3d": ["create", "add_point", "get_points", "set_points"],
+	"physics_2d": ["ray", "overlap", "point_query", "shape_query"],
+	"physics_3d": ["ray", "overlap"],
+	"play_animation": ["play", "stop", "pause", "get_list"],
+	"render_settings": ["get"],
 	"resource": ["load", "save", "exists"],
-	"ui_control": ["grab_focus", "release_focus", "configure", "stop", "pass", "ignore", "get_info"],
+	"rpc": ["call", "configure"],
+	"script": ["get_source", "attach", "detach"],
+	"serialize_state": ["save", "load"],
+	"shape_2d": ["add_point", "set_points", "clear", "get_points"],
+	"skeleton_ik": ["start", "stop", "set_target"],
+	"sky": ["create"],
+	"terrain": ["get_height", "modify", "paint", "create"],
 	"tilemap": ["set_cells", "get_cell", "erase_cells", "get_used_cells"],
+	"time_scale": ["set"],
+	"touch": ["press", "release", "drag"],
+	"ui_control": ["grab_focus", "release_focus", "configure", "get_info"],
+	"ui_item_list": ["get_items", "select", "add", "remove", "clear"],
+	"ui_menu": ["get_items", "add", "remove", "set_checked", "clear"],
+	"ui_popup": ["popup_centered", "popup", "hide", "get_info"],
+	"ui_range": ["get"],
+	"ui_tabs": ["get_tabs", "set_current", "set_title"],
+	"ui_text": ["get", "set", "append", "clear", "bbcode"],
+	"ui_tree": ["get_items", "add"],
+	"video": ["play", "pause", "resume", "stop", "seek", "get_status", "create"],
+	"viewport": ["create", "configure", "get"],
+	"websocket": ["connect", "disconnect", "send", "status"],
+	"window": ["get"],
+	"world_settings": ["set"],
 }
+# END GENERATED ACTIONS
 
 
 func _unknown_action(command: String, action: String) -> void:
@@ -2694,6 +2742,15 @@ func _cmd_ui_theme(params: Dictionary) -> void:
 	var ctrl: Control = node as Control
 	var overrides: Dictionary = params.get("overrides", {})
 	var applied: Array = []
+	# overrides 是**分组**字典，不是扁平的「属性名: 值」。传 {"font_size": 28}
+	# 这种扁平写法过去会被三个分组全部漏掉，却仍然返回 success:true——和
+	# eval 静默返回 null 是同一类问题。现在记录被忽略的顶层键，且空 applied
+	# 一律视为失败。
+	var known_groups: Array = ["colors", "constants", "fontSizes", "font_sizes"]
+	var ignored: Array = []
+	for key in overrides.keys():
+		if not known_groups.has(str(key)):
+			ignored.append(str(key))
 
 	# Color overrides
 	var colors: Dictionary = overrides.get("colors", {})
@@ -2714,7 +2771,23 @@ func _cmd_ui_theme(params: Dictionary) -> void:
 		ctrl.add_theme_font_size_override(name, int(font_sizes[name]))
 		applied.append("font_size:" + name)
 
-	_send_response({"success": true, "node_path": node_path, "applied": applied})
+	if applied.is_empty():
+		_send_response({
+			"success": false,
+			"node_path": node_path,
+			"applied": applied,
+			"ignored": ignored,
+			"error": "No theme override was applied.",
+			"hint": "overrides takes named groups, not flat properties: {\"colors\": {name: {r,g,b,a}}}, {\"constants\": {name: int}}, {\"fontSizes\": {name: int}}. To set a label's size use {\"fontSizes\": {\"font_size\": 28}}, not {\"font_size\": 28}.",
+			"groups": known_groups,
+		})
+		return
+	var payload: Dictionary = {"success": true, "node_path": node_path, "applied": applied}
+	if not ignored.is_empty():
+		payload["ignored"] = ignored
+		payload["note"] = "The keys in `ignored` are not override groups and were skipped; see `groups`."
+		payload["groups"] = known_groups
+	_send_response(payload)
 
 
 # --- Viewport ---
@@ -3384,7 +3457,7 @@ func _cmd_csg(params: Dictionary) -> void:
 			"mesh": node = CSGMesh3D.new()
 			"combiner": node = CSGCombiner3D.new()
 			_:
-				_send_response({"error": "Unknown CSG type: %s" % csg_type})
+				_send_response({"error": "Unknown CSG type: %s. Use box, sphere, cylinder, mesh, or combiner" % csg_type})
 				return
 		if params.has("operation"):
 			match params["operation"]:
@@ -3525,7 +3598,7 @@ func _cmd_light_3d(params: Dictionary) -> void:
 			"omni": light = OmniLight3D.new()
 			"spot": light = SpotLight3D.new()
 			_:
-				_send_response({"error": "Unknown light type: %s" % light_type})
+				_send_response({"error": "Unknown light type: %s. Use directional, omni, or spot" % light_type})
 				return
 		if params.has("color"):
 			var c: Dictionary = params["color"]
@@ -3580,7 +3653,7 @@ func _cmd_mesh_instance(params: Dictionary) -> void:
 		"plane": mesh = PlaneMesh.new()
 		"quad": mesh = QuadMesh.new()
 		_:
-			_send_response({"error": "Unknown mesh type: %s" % mesh_type})
+			_send_response({"error": "Unknown mesh type: %s. Use box, sphere, or cylinder" % mesh_type})
 			return
 	if params.has("size") and mesh is BoxMesh:
 		var s: Dictionary = params["size"]
@@ -3648,7 +3721,7 @@ func _cmd_3d_effects(params: Dictionary) -> void:
 		"decal": node = Decal.new()
 		"fog_volume": node = FogVolume.new()
 		_:
-			_send_response({"error": "Unknown effect type: %s" % effect_type})
+			_send_response({"error": "Unknown effect type: %s. Use reflection_probe, decal, or fog_volume" % effect_type})
 			return
 	if params.has("size"):
 		var s: Dictionary = params["size"]
@@ -3674,7 +3747,7 @@ func _cmd_gi(params: Dictionary) -> void:
 		"voxel_gi": node = VoxelGI.new()
 		"lightmap_gi": node = LightmapGI.new()
 		_:
-			_send_response({"error": "Unknown GI type: %s" % gi_type})
+			_send_response({"error": "Unknown GI type: %s. Use voxel_gi or lightmap_gi" % gi_type})
 			return
 	if params.has("size") and node is VoxelGI:
 		var s: Dictionary = params["size"]
