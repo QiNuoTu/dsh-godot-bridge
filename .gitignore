@@ -24,3 +24,6 @@ release-notes.md
 
 # Local investigation scratch (agent diagnostics, fixtures, extracted harness sources)
 .investigate/
+
+# Banner source (regenerate from this to re-apply text)
+assets/banner_plain.jpg
