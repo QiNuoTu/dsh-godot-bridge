@@ -10,8 +10,7 @@
 
 **[中文](README.md) · [English](README.en.md)**
 
-DSH 插件：通过游戏内的 TCP 交互服务器驱动一个**正在运行**的 Godot 4.x 游戏——17 个 `godot_*` 工具，覆盖场景检视、输入注入、截图、`eval`、无头运行与项目文件编辑。
-
+DSH 插件：通过 TCP 交互服务器驱动Godot 4.x ；17 个工具，覆盖场景检视，场景搭建、输入注入、截图、eval、无头运行与项目文件编辑。
 
 > **本仓库是 [Smalldy/godot-bridge](https://github.com/Smalldy/godot-bridge) 的修复版。** 与原作者无隶属关系。
 
