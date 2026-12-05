@@ -60,7 +60,10 @@ dsh plugin --profile web add github:QiNuoTu/dsh-godot-bridge
 
 ```bash
 npm run check     # 插件契约检查
-npm test          # 回归测试
+npm test          # 回归测试（协议守卫 + 参数封装）
+
+# 需要本机 Godot 的实机回归（信号参数传递）
+$GODOT --headless --path . --script scripts/test/signal_arity.gd
 ```
 
 ## 许可证

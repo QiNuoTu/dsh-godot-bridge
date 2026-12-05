@@ -60,7 +60,10 @@ Restart DSH, then set the engine path once — Plugins → dsh-godot-bridge → 
 
 ```bash
 npm run check     # plugin contract
-npm test          # regression suite
+npm test          # regression suite (protocol guards + param wrapping)
+
+# on-machine regression that needs a Godot binary (signal argument passing)
+$GODOT --headless --path . --script scripts/test/signal_arity.gd
 ```
 
 ## License
