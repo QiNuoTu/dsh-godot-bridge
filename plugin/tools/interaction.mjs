@@ -21,6 +21,22 @@ import {
 import { engineWriter, godot, setGodot } from '../lib/state.mjs'
 
 /**
+ * 是不是**传输层**没拿到回应（桥自身超时 / 进程无输出）。
+ *
+ * 不能按错误文本里出现 "timeout" 来判断：服务端很多命令会用 timeout 描述业务
+ * 结果（`No HTTP response: timeout`、等待信号超时、导航查询超时）。那些是**已经
+ * 收到的正常回包**，套上通用超时诊断会把 `status_code` / `request_result` /
+ * `hint` 全丢掉，调用方只看到「bridge timeout / unresponsive」，误以为整个桥卡死。
+ *
+ * @param {object} resp 命令返回
+ * @returns {boolean}
+ */
+function isTransportTimeout(resp) {
+  if (!resp || typeof resp.error !== 'string') return false
+  return resp.error === 'bridge timeout' || resp.error.indexOf('no response from bridge') === 0
+}
+
+/**
  * @param {Function} defineTool 由 makeDefineTool(rt) 生成
  * @param {object}   rt         createRuntime() 的能力集合
  * @returns {Array}  官方工具定义数组
@@ -41,8 +57,16 @@ export function createInteractionTools(defineTool, rt) {
       runtime: true,
       async execute(args, exec) {
         const command = String(args.command)
-        const timeoutMs = args.timeout_ms || 15000
         const params = args.params || {}
+        // 工具层超时兜底：http_request / websocket 的 params.timeout 是**游戏侧**
+        // 上限。客户端上限若不比它大，两边会几乎同时到点，客户端先放弃——
+        // 服务端已经明确回报的业务超时（status_code 0 + 原因）就被掩盖成
+        // 传输超时。留 3 秒回包余量。
+        let timeoutMs = args.timeout_ms || 15000
+        const innerTimeout = Number(params.timeout)
+        if (Number.isFinite(innerTimeout) && innerTimeout > 0) {
+          timeoutMs = Math.max(timeoutMs, Math.round(innerTimeout * 1000) + 3000)
+        }
 
         // await_signal 是两段式的，且**由调用方决定何时取结果**：
         //   1) godot_command(await_signal, {node_path, signal_name, timeout})
@@ -53,7 +77,7 @@ export function createInteractionTools(defineTool, rt) {
         // 客户端**不**自动轮询：那样会把工具调用整个占住，并发触发的命令
         // 反而会被单连接服务器互相踢掉，最后拿到 expired。等待权交给调用方。
         const resp = await rt.runGameCommand(command, params, timeoutMs, exec.signal)
-        if (resp && typeof resp.error === 'string' && /timeout|timed out/i.test(resp.error)) {
+        if (isTransportTimeout(resp)) {
           const trapped = rt.debuggerTrapResult(command)
           if (trapped !== null) return trapped
           return evalTimeoutResult(command, timeoutMs)

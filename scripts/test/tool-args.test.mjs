@@ -10,11 +10,12 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { createInteractionTools } from '../../plugin/tools/interaction.mjs'
 
-function harness() {
+function harness(reply) {
   const calls = []
   const rt = {
-    async runGameCommand(command, params) {
-      calls.push({ command, params })
+    async runGameCommand(command, params, timeoutMs) {
+      calls.push({ command, params, timeoutMs })
+      if (reply !== undefined) return reply
       return { success: true, command, params }
     },
     sleep() { return Promise.resolve() },
@@ -54,4 +55,47 @@ test('project_path 属于启动参数，不进命令 params', async () => {
   await find('godot_screenshot').execute({ project_path: 'C:/proj', save_path: 'C:/tmp/a.png' }, { signal: undefined })
   assert.equal(calls[0].params.project_path, undefined, 'project_path 由运行时前置检查消费，不该下发')
   assert.equal(calls[0].params.save_path, 'C:/tmp/a.png')
+})
+
+// ── 业务超时 vs 传输超时 ────────────────────────────────────────────────────
+// 服务端会用 "timeout" 描述业务结果（HTTP 没拿到响应、等信号超时……）。那些
+// 是**已经收到的正常回包**，绝不能被当成「桥卡死」重新包装。
+
+test('业务超时原样透传，不被误判成桥超时', async () => {
+  const serverReply = {
+    error: 'No HTTP response: timeout',
+    status_code: 0,
+    body: '',
+    request_result: 'timeout',
+    hint: 'status_code 0 means the request never produced a response.',
+  }
+  const { find } = harness(serverReply)
+  const res = await find('godot_command').execute(
+    { command: 'http_request', params: { url: 'http://127.0.0.1:1/', timeout: 5 } },
+    { signal: undefined },
+  )
+
+  assert.equal(res.error, 'No HTTP response: timeout', '错误文本必须原样保留')
+  assert.equal(res.status_code, 0, '业务字段不能丢')
+  assert.equal(res.request_result, 'timeout')
+  assert.ok(res.hint, '服务端给的修复指引要留着')
+  assert.equal(res.diagnosis, undefined, '不能套上 unresponsive 诊断')
+})
+
+test('真正的传输超时才走通用诊断', async () => {
+  const { find } = harness({ error: 'bridge timeout' })
+  const res = await find('godot_command').execute({ command: 'eval', params: { code: '1' } }, { signal: undefined })
+
+  assert.equal(res.error, 'bridge timeout')
+  assert.equal(res.diagnosis, 'unresponsive')
+  assert.ok(res.next, '要给出下一步')
+})
+
+test('工具层超时为游戏侧超时留出回包余量', async () => {
+  const { find, calls } = harness()
+  await find('godot_command').execute(
+    { command: 'http_request', params: { url: 'http://x/', timeout: 20 } },
+    { signal: undefined },
+  )
+  assert.equal(calls[0].timeoutMs, 23000, '应为 20s 游戏侧超时 + 3s 回包余量')
 })

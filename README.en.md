@@ -2,7 +2,7 @@
 
 # dsh-godot-bridge
 
-[![version](https://img.shields.io/badge/version-0.1.9-58a6ff?style=flat-square)](https://github.com/QiNuoTu/dsh-godot-bridge/releases)
+[![version](https://img.shields.io/badge/version-0.1.10-58a6ff?style=flat-square)](https://github.com/QiNuoTu/dsh-godot-bridge/releases)
 [![DSH](https://img.shields.io/badge/DSH-0.2.2%20~%200.3.0-1f6feb?style=flat-square)](https://github.com/deepseek-ai/deepseek-harness)
 [![Godot](https://img.shields.io/badge/Godot-4.x-478cbf?style=flat-square&logo=godotengine&logoColor=white)](https://godotengine.org)
 [![license](https://img.shields.io/badge/license-MIT-3fb950?style=flat-square)](LICENSE)
@@ -134,8 +134,9 @@ One cross-process detail: a headless instance prints `McpInteractionServer: Stop
 | `navigation_3d bake` reported success on an empty mesh | Response carries `polygon_count` / `vertex_count`; 0 means `success:false` |
 | `http_request` reported success with no response at all | `status_code 0` → `success:false`, with a `request_result` reason |
 | `websocket connect` reported success when the handshake failed | Only `OPEN` counts; response carries `connected` / `state` |
+| Business timeouts were mislabelled `bridge timeout / unresponsive` | Only real transport silence gets the generic diagnosis; `http_request` and friends pass their own timeout result through |
 
-The first six are "documented contract vs actual behavior"; the last three are the same root cause on the I/O side — **failure folded into success**.
+The first six are "documented contract vs actual behavior"; the next three are the same root cause on the I/O side — **failure folded into success**. The last one is the reverse: **a success receipt folded into a failure** — the server had already answered with `status_code 0` and a reason, but the client matched the word "timeout" in the error text and overwrote it with a "bridge is stuck" diagnosis, dropping `request_result` and `hint`.
 
 ### Not covered
 

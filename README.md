@@ -2,7 +2,7 @@
 
 # dsh-godot-bridge
 
-[![version](https://img.shields.io/badge/version-0.1.9-58a6ff?style=flat-square)](https://github.com/QiNuoTu/dsh-godot-bridge/releases)
+[![version](https://img.shields.io/badge/version-0.1.10-58a6ff?style=flat-square)](https://github.com/QiNuoTu/dsh-godot-bridge/releases)
 [![DSH](https://img.shields.io/badge/DSH-0.2.2%20~%200.3.0-1f6feb?style=flat-square)](https://github.com/deepseek-ai/deepseek-harness)
 [![Godot](https://img.shields.io/badge/Godot-4.x-478cbf?style=flat-square&logo=godotengine&logoColor=white)](https://godotengine.org)
 [![license](https://img.shields.io/badge/license-MIT-3fb950?style=flat-square)](LICENSE)
@@ -134,8 +134,9 @@ dsh plugin --profile web add github:QiNuoTu/dsh-godot-bridge
 | `navigation_3d bake` 烘出空网格仍报成功 | 回执带 `polygon_count` / `vertex_count`，为 0 即 `success:false` |
 | `http_request` 完全没响应仍报成功 | `status_code 0` → `success:false`，并给出 `request_result` 原因 |
 | `websocket connect` 握手失败仍报成功 | 等到 `OPEN` 才算成功，回执带 `connected` / `state` |
+| 业务超时被误报成 `bridge timeout / unresponsive` | 只有桥自身无回应才走通用诊断；HTTP 无响应等业务超时原样透传 |
 
-前六条是"参数与文档不一致"，后三条是同一个病根的 I/O 版本：**失败被折叠进成功**。
+前六条是"参数与文档不一致"，后三条是同一个病根的 I/O 版本：**失败被折叠进成功**。最后一条相反——**成功回包被折叠成失败**：服务端已经明确回了 `status_code 0` 和原因，客户端却按错误文本里的 "timeout" 把它当成桥卡死，把 `request_result` / `hint` 全丢了。
 
 ### 未覆盖
 
