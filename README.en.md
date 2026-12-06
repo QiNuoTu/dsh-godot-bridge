@@ -2,7 +2,7 @@
 
 # dsh-godot-bridge
 
-[![version](https://img.shields.io/badge/version-0.1.7-58a6ff?style=flat-square)](https://github.com/QiNuoTu/dsh-godot-bridge/releases)
+[![version](https://img.shields.io/badge/version-0.1.8-58a6ff?style=flat-square)](https://github.com/QiNuoTu/dsh-godot-bridge/releases)
 [![DSH](https://img.shields.io/badge/DSH-0.2.2%20~%200.3.0-1f6feb?style=flat-square)](https://github.com/deepseek-ai/deepseek-harness)
 [![Godot](https://img.shields.io/badge/Godot-4.x-478cbf?style=flat-square&logo=godotengine&logoColor=white)](https://godotengine.org)
 [![license](https://img.shields.io/badge/license-MIT-3fb950?style=flat-square)](LICENSE)
@@ -10,7 +10,11 @@
 
 **[中文](README.md) · [English](README.en.md)**
 
-DSH plugin for **full-stack Godot 4.x game development**. 12 tools drive a running game through its in-game TCP interaction server — scene inspection, scene building, input injection, screenshots, `eval`, headless runs, project file editing and export — alongside two on-demand skills: `godot-bridge` (the tool operating contract) and `godot-4-development` (full-stack development knowledge covering renderer choice, 2D/3D graphics and physics, GDScript/C#, shaders, audio, animation, UI, i18n and export).
+DSH plugin for **full-stack Godot 4.x game development**. 12 tools drive a running engine through its in-game TCP interaction server — scene inspection, scene building, input injection, screenshots, `eval`, headless runs, project file editing and export.
+
+You do not need the editor open or a game started by hand: the tools bring the engine up themselves — `godot_run_project` for an interactive instance, `godot_run_headless` for a headless batch — and manage the lifecycle too: an instance already running the same project is adopted rather than duplicated, and only processes this plugin started are ever stopped.
+
+Two on-demand skills ship alongside: `godot-bridge` (the tool operating contract) and `godot-4-development` (full-stack development knowledge covering renderer choice, 2D/3D graphics and physics, GDScript/C#, shaders, audio, animation, UI, i18n and export).
 
 Planning, coding, scene assembly, debugging, screenshot verification and releasing — one plugin covers the whole loop, not just a set of remote-control commands.
 

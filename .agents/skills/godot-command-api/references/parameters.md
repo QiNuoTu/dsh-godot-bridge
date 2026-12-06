@@ -40,6 +40,7 @@
 | action | 该动作读取的键 |
 | --- | --- |
 | `get` | — |
+| `set` | `background_mode` · `background_color` · `ambient_light_color` · `ambient_light_energy` · `fog_enabled` · `fog_density` · `fog_light_color` · `glow_enabled` · `glow_intensity` · `glow_bloom` · `tonemap_mode` · `ssao_enabled` · `ssao_radius` · `ssao_intensity` · `ssr_enabled` · `brightness` · `contrast` · `saturation` |
 
 ### `manage_group`
 
@@ -447,11 +448,14 @@
 
 | command | 读取的键 |
 | --- | --- |
+| `screenshot` | `save_path` |
 | `click` | `x` · `y` · `button` |
 | `key_press` | `action` · `key` · `pressed` |
 | `eval` | `code` |
 | `wait` | `frames` · `frame_type` · `physics` |
 | `mouse_move` | `x` · `y` · `relative_x` · `relative_y` |
+| `get_ui_elements` | — |
+| `get_scene_tree` | — |
 | `get_property` | `node_path` · `property` |
 | `set_property` | `node_path` · `property` · `value` · `type_hint` |
 | `call_method` | `node_path` · `method` · `args` |
@@ -461,6 +465,7 @@
 | `change_scene` | `scene_path` |
 | `pause` | `paused` |
 | `get_performance` | — |
+| `get_instance_info` | — |
 | `connect_signal` | `node_path` · `signal_name` · `target_path` · `method` |
 | `disconnect_signal` | `node_path` · `signal_name` · `target_path` · `method` |
 | `emit_signal` | `node_path` · `signal_name` · `args` |
@@ -473,8 +478,10 @@
 | `scroll` | `x` · `y` · `direction` · `amount` |
 | `mouse_drag` | `from_x` · `from_y` · `to_x` · `to_y` · `button` · `steps` |
 | `gamepad` | `type` · `index` · `value` · `device` |
+| `get_camera` | — |
 | `set_camera` | `position` · `rotation` · `zoom` · `fov` |
 | `raycast` | `from` · `to` · `collision_mask` |
+| `get_audio` | — |
 | `spawn_node` | `type` · `name` · `parent_path` · `properties` |
 | `set_shader_param` | `node_path` · `param_name` · `value` · `type_hint` |
 | `audio_bus` | `bus_name` · `volume` · `mute` · `solo` |
@@ -490,6 +497,7 @@
 | `list_signals` | `node_path` |
 | `await_signal` | `node_path` · `signal_name` · `timeout` |
 | `await_signal_poll` | `token` |
+| `os_info` | — |
 | `process_mode` | `node_path` · `mode` |
 | `procedural_mesh` | `parent_path` · `vertices` · `normals` · `uvs` · `indices` · `name` |
 | `mesh_instance` | `parent_path` · `mesh_type` · `size` · `radius` · `height` · `material` · `name` |

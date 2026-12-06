@@ -230,9 +230,15 @@ fs.writeFileSync(SPEC_OUT, JSON.stringify(spec), 'utf8')
 
 const BEGIN = '# BEGIN GENERATED ACTIONS'
 const END = '# END GENERATED ACTIONS'
+const PARAMS_END = '# END GENERATED PARAMS'
 const bi = src.indexOf(BEGIN)
 const ei = src.indexOf(END)
 if (bi < 0 || ei < 0) throw new Error('mcp_interaction_server.gd 里缺少 GENERATED ACTIONS 标记区')
+
+// 幂等：上一轮生成的 PARAMS 块也在替换区间内。否则每次运行都会把 PARAM_SETS
+// 再追加一份，第二次就成了重复的 const 定义，游戏直接编译失败。
+const pi = src.indexOf(PARAMS_END)
+const cutEnd = pi >= 0 && pi > ei ? pi + PARAMS_END.length : ei + END.length
 
 // 参数键白名单：命令体级键 ∪ 各 action 分支键。服务端拿它做未知键检查，
 // 拼错的键不再被 params.has() 静默跳过。
@@ -249,7 +255,7 @@ for (const cmd of Object.keys(paramMap).sort()) {
 paramLines.push('}')
 
 const head = src.slice(0, bi)
-const tail = src.slice(ei + END.length)
+const tail = src.slice(cutEnd)
 const block = BEGIN + ' — 由 npm run docs:params 生成，勿手改\n'
   + '# 每个命令的合法 action，用于 Unknown action 报错时直接列出来。\n'
   + gdLines.join('\n') + '\n'
@@ -257,7 +263,7 @@ const block = BEGIN + ' — 由 npm run docs:params 生成，勿手改\n'
   + '# BEGIN GENERATED PARAMS — 由 npm run docs:params 生成，勿手改\n'
   + '# 每个命令读取的参数键；派发时比对该表，未列出的键以 warnings 回报。\n'
   + paramLines.join('\n') + '\n'
-  + '# END GENERATED PARAMS'
+  + PARAMS_END
 fs.writeFileSync(GD, head + block + tail, 'utf8')
 
 console.log('命令: ' + schema.length + '（带 action: ' + withActions.length + '，无 action: ' + plain.length + '）')

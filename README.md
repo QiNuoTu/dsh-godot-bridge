@@ -2,7 +2,7 @@
 
 # dsh-godot-bridge
 
-[![version](https://img.shields.io/badge/version-0.1.7-58a6ff?style=flat-square)](https://github.com/QiNuoTu/dsh-godot-bridge/releases)
+[![version](https://img.shields.io/badge/version-0.1.8-58a6ff?style=flat-square)](https://github.com/QiNuoTu/dsh-godot-bridge/releases)
 [![DSH](https://img.shields.io/badge/DSH-0.2.2%20~%200.3.0-1f6feb?style=flat-square)](https://github.com/deepseek-ai/deepseek-harness)
 [![Godot](https://img.shields.io/badge/Godot-4.x-478cbf?style=flat-square&logo=godotengine&logoColor=white)](https://godotengine.org)
 [![license](https://img.shields.io/badge/license-MIT-3fb950?style=flat-square)](LICENSE)
@@ -10,7 +10,11 @@
 
 **[中文](README.md) · [English](README.en.md)**
 
-DSH 插件：**Godot 4.x 全栈游戏开发**。12 个工具通过 TCP 交互服务器驱动运行中的游戏——场景检视、场景搭建、输入注入、截图、`eval`、无头运行、项目文件编辑与导出；随包还提供两个按需加载技能：`godot-bridge`（工具操作契约）与 `godot-4-development`（全栈开发知识，覆盖渲染器选型、2D/3D 图形与物理、GDScript/C#、着色器、音频、动画、UI、国际化与导出）。
+DSH 插件：**Godot 4.x 全栈游戏开发**。12 个工具通过 TCP 交互服务器驱动运行中的引擎——场景检视、场景搭建、输入注入、截图、`eval`、无头运行、项目文件编辑与导出。
+
+不必先打开编辑器，也不必手动起游戏：工具会自己在后台拉起引擎——`godot_run_project` 起一个可交互实例，`godot_run_headless` 跑无头批次；实例生命周期也由插件管：同项目已在跑就接管而不是重复启动，只停自己起的进程。
+
+随包还提供两个按需加载技能：`godot-bridge`（工具操作契约）与 `godot-4-development`（全栈开发知识，覆盖渲染器选型、2D/3D 图形与物理、GDScript/C#、着色器、音频、动画、UI、国际化与导出）。
 
 从规划、写代码、搭场景，到调试、截图复核、导出发布，一个插件覆盖整条流程——不是只有一堆远程控制命令。
 
