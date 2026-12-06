@@ -2,7 +2,7 @@
 
 # dsh-godot-bridge
 
-[![version](https://img.shields.io/badge/version-0.1.6-58a6ff?style=flat-square)](https://github.com/QiNuoTu/dsh-godot-bridge/releases)
+[![version](https://img.shields.io/badge/version-0.1.7-58a6ff?style=flat-square)](https://github.com/QiNuoTu/dsh-godot-bridge/releases)
 [![DSH](https://img.shields.io/badge/DSH-0.2.2%20~%200.3.0-1f6feb?style=flat-square)](https://github.com/deepseek-ai/deepseek-harness)
 [![Godot](https://img.shields.io/badge/Godot-4.x-478cbf?style=flat-square&logo=godotengine&logoColor=white)](https://godotengine.org)
 [![license](https://img.shields.io/badge/license-MIT-3fb950?style=flat-square)](LICENSE)
@@ -10,9 +10,13 @@
 
 **[中文](README.md) · [English](README.en.md)**
 
-DSH 插件：通过 TCP 交互服务器驱动Godot 4.x ；17 个工具，覆盖场景检视，场景搭建、输入注入、截图、eval、无头运行与项目文件编辑。
+DSH 插件：**Godot 4.x 全栈游戏开发**。12 个工具通过 TCP 交互服务器驱动运行中的游戏——场景检视、场景搭建、输入注入、截图、`eval`、无头运行、项目文件编辑与导出；随包还提供两个按需加载技能：`godot-bridge`（工具操作契约）与 `godot-4-development`（全栈开发知识，覆盖渲染器选型、2D/3D 图形与物理、GDScript/C#、着色器、音频、动画、UI、国际化与导出）。
 
-> **本仓库是 [Smalldy/godot-bridge](https://github.com/Smalldy/godot-bridge) 的修复版。** 与原作者无隶属关系。
+从规划、写代码、搭场景，到调试、截图复核、导出发布，一个插件覆盖整条流程——不是只有一堆远程控制命令。
+
+> **本仓库基于 [Smalldy/godot-bridge](https://github.com/Smalldy/godot-bridge) 修复而来。** 游戏内 TCP 交互服务器、命令集与全部 Godot 端 GDScript 都出自该项目——感谢原作者 [Smalldy](https://github.com/Smalldy) 打下的底子。本仓库与原作者无隶属关系。
+>
+> 同样感谢 [akira399/dsh-godot-skill](https://github.com/akira399/dsh-godot-skill)（`godot-4-development` 技能，MIT）与 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)（宿主框架）。完整致谢见[文末](#致谢)。
 
 ## 环境要求
 
@@ -24,28 +28,98 @@ DSH 插件：通过 TCP 交互服务器驱动Godot 4.x ；17 个工具，覆盖�
 
 ## 安装
 
+npm（推荐）：
+
+```bash
+dsh plugin --profile desktop add dsh-godot-bridge
+```
+
+直接装 npm 包再看依赖：
+
+```bash
+npm install -D dsh-godot-bridge
+npx -p @deepseek-ai/dsh dsh plugin --profile desktop add dsh-godot-bridge
+```
+
+从 GitHub 装最新源码：
+
 ```bash
 dsh plugin --profile web add github:QiNuoTu/dsh-godot-bridge
 ```
 
 重启 DSH 后设置一次引擎路径——插件页 → dsh-godot-bridge → **Godot 可执行文件路径**，或让模型调用 `godot_set_engine_path`。
 
+> 升级到 0.1.7 之后请重启 DSH 并重新 `godot_run_project`：游戏内 autoload 协议升到了 4，旧实例会被明确拒绝而不是静默接管。
+
 ## 工具
 
 | 分组 | 工具 |
 |---|---|
 | 引擎与实例 | `godot_set_engine_path` · `godot_ping` · `godot_run_project` · `godot_stop_project` · `godot_get_debug_output` |
-| 运行时交互 | `godot_command` · `godot_screenshot` |
+| 运行时交互 | `godot_command` · `godot_screenshot` · `godot_command_spec` |
 | 无头执行 | `godot_run_headless` · `godot_headless_op` · `godot_validate_script` |
-| 项目与导出 | `godot_set_project_setting` · `godot_manage_autoloads` · `godot_manage_input_map` · `godot_manage_export_presets` · `godot_create_script` · `godot_create_project` · `godot_export_project` |
+| 项目与导出 | `godot_project_op` —— 一个入口七个分支：`create_project` · `create_script` · `set_setting` · `manage_autoloads` · `manage_input_map` · `manage_export_presets` · `export` |
 
-`godot_command` 携带约 100 条游戏内命令（场景树、属性、输入、动画、物理、UI、音频、网络）。参数键名见 [`.agents/skills/godot-command-api/references/parameters.md`](.agents/skills/godot-command-api/references/parameters.md)，由服务端源码生成。
+`godot_project_op` 的参数按分支校验：拼错或多余的键会被拒绝并列出该分支的合法键，不会静默失效。
+
+`godot_command` 携带约 100 条游戏内命令（场景树、属性、输入、动画、物理、UI、音频、网络）。每条命令的参数键与合法 action 由服务端源码提取：运行 `npm run docs:params`，输出 `.agents/skills/godot-command-api/references/parameters.md`（该文件是生成物，不随仓库提交）。
+
+`godot_command_spec` 用来按需查这些键：不带参数列命令，带 `command` 给出该命令的 action 与顶层键，再加 `action` 给出该分支的键。每次只返回当前这一条切片，不会把整表读进上下文。它读的索引同时生成到 `plugin/command-spec.json`，随包发布。
+
+### 按需加载（skill + 工具门禁）
+
+宿主提供 `skills` 服务（即挂了 `@deepseek-ai/dsh-skill` 与 `dsh-tool-skill`）时，插件进入按需加载模式，无关任务不再每轮为 Godot 付费。随包提供**两个**技能：
+
+| 技能 | 内容 | 何时加载 | 来源 |
+|---|---|---|---|
+| `godot-bridge` | 工具操作契约：启动通道、实例所有权、调试器与 eval、端口与协议 | 用 `godot_*` 工具之前 | 本仓库 |
+| `godot-4-development` | Godot 4 全栈开发知识：渲染器、2D/3D、GDScript/C#、着色器、动画、UI、导出 | 写脚本、搭场景、做玩法时 | 合自 [akira399/dsh-godot-skill](https://github.com/akira399/dsh-godot-skill)（MIT） |
+
+- **12 个 `godot_*` 工具**只在任一技能加载成功后才进入模型 schema。加载方式有两种：模型按描述自行调用 `skill`，或用户直接输入 `/godot-bridge` 或 `/godot-4-development`。`resume` / `fork` 之后靠请求头里保留的 `godot_*` 声明恢复，不需要重新加载。
+- 约束与工具由同一份状态驱动。宿主没有该服务时自动退回常驻提示词小节 + 工具始终可见，行为与旧版一致。`skills` 是可选依赖，不在入口的 `inject` 数组里——缺少它不会让插件整行静默不加载。
+
+> `godot-4-development` 已合入本仓库（`plugin/skills/godot-4-development/`），**不需要**再单独安装 `dsh-godot-skill`——两者同名注册，同时装只会在 catalog 里产生一条被遮蔽的重复项。
 
 ### 两条必须遵守的规则
 
 **只用 `godot_*` 工具启动 Godot。** Godot 启动时写 `user://` 日志；文件沙箱会拦截 shell 派生进程的写入，引擎以 signal 11 崩溃。插件改为经不受沙箱约束的 subprocess 服务启动。
 
 **不要自行终止 Godot 进程。** 从编辑器启动的实例与编辑器共用进程。`godot_run_project` 对运行中的同项目实例是接管而非重复启动，`godot_stop_project` 拒绝终止非本插件启动的实例。
+
+## 实测
+
+独立测试工程（Godot 4.7.2 stable、Forward+、RTX 3060），全程只用 `godot_*` 工具驱动，不打开编辑器、不手改工程文件。验证方式是「改一次值 → 截一张图 → 看图确认」——回执说 success 不算数，画面变了才算。
+
+### 性能
+
+| 指标 | 修复前 | 修复后 | 提升 |
+|---|---|---|---|
+| 普通命令（get_property / 场景树 / eval） | 790–824 ms | **26–29 ms** | ~28× |
+| 截图 | 942 ms | **73–94 ms** | ~11× |
+| 8 条命令批量 | — | 224 ms | — |
+
+关键定位：裸 TCP 客户端在同一连接上连发 6 条，每条约 **1 ms**——那 800 ms 里引擎只占 1 ms，其余全是插件层每条命令启动一个 `node` 进程的固定开销。改成进程内长连接后回到毫秒级。
+
+命令走插件进程内的一条长连接（按 `id` 匹配响应，同一端口串行——服务端用 `_busy` 拒绝并发）。连接建不起来时自动退回 spawn 一次性进程，行为与旧版一致；但请求**已经发出**之后的超时不会重发，避免一条有副作用的命令被执行两次。并发 8 条与串行 8 条耗时相同，服务端仍是逐条处理，单条已是 26 ms 量级，这个限制暂时不构成瓶颈。
+
+### 覆盖范围
+
+2D 与 3D 主链路全通：场景树 / UI / 性能查询、键盘与鼠标注入、属性读写、方法调用、`eval`、场景实例化与切换、物理帧步进、信号、组与类搜索；3D 侧渲染与截图、材质热替换、运行时建物体、相机控制、RigidBody3D 落体（理论 0.2 停在 0.190）、射线、粒子、环境雾与辉光。
+
+### 本轮修复（均已复测）
+
+| 问题 | 修复 |
+|---|---|
+| 命令延迟 800 ms 级 | 进程内长连接，26–29 ms |
+| `get_property` 读不存在的属性返回 `success/null` | 报错并附带 `available_properties` 候选 |
+| 截图只能拿 base64 | `save_path` 直接落盘并返回 `path` |
+| `environment` 只声明 `get`，实际支持 `set` | 分支显式化，`actions` 补全为 `["get","set"]` |
+| 不传 action 时行为不明 | 明确报错 `action is required: get or set` |
+| 未知参数键被静默丢弃 | 回执带 `warnings`，合法键照常生效 |
+
+### 未覆盖
+
+`multiplayer` / `rpc` / `websocket` / `http_request` 等网络命令、`audio_*`、`navigation_*` 与 `path_3d`、导出分支、`godot_run_headless` 批量模式、XR 与移动端、长时间稳定性（单轮约 50 分钟，未见泄漏但不足以判定）。
 
 ## 相对上游的修复
 
@@ -55,16 +129,32 @@ dsh plugin --profile web add github:QiNuoTu/dsh-godot-bridge
 - `viewport` / `environment` 无显式 `action` 时不再创建节点
 - 协议版本握手：旧版游戏内 autoload 会被明确报错，而不是静默接管
 - 无头运行不再尝试占用交互端口
+- `get_property` 读到不存在的属性时报错并列出可用属性，不再返回 `success:true, value:null`
+- `set_property` 写入前校验属性是否存在与类型是否匹配，报出期望类型与实际类型
+- `screenshot` 支持 `save_path`，由游戏直接写 PNG 并回路径，不再只回 base64
+- 命令改走进程内长连接，不再为每条命令 spawn 一个 `node` 子进程（实测 126.8ms → 6.9ms）
+- `environment` 的 `set` 分支写进 actions（此前只声明 `get`，按 spec 传 `get` 带参数会静默无变化）；拼错的 action 现在明确报错，不再被当成 `set`
+- 未知参数键在回执里以 `warnings` 报出（此前被 `params.has()` 静默跳过，`success: true` 让人以为设上了）
 
 ## 开发
 
 ```bash
 npm run check     # 插件契约检查
-npm test          # 回归测试（协议守卫 + 参数封装）
+npm test          # 回归测试（参数封装 + await_signal + 激活门禁）
+npm run docs:params   # 从服务端源码重新生成命令/动作索引
 
 # 需要本机 Godot 的实机回归（信号参数传递）
 $GODOT --headless --path . --script scripts/test/signal_arity.gd
 ```
+
+## 致谢
+
+本插件基于上下游项目的工作：
+
+- **[Smalldy/godot-bridge](https://github.com/Smalldy/godot-bridge)** —— 游戏内 TCP 交互服务器、命令集以及全部 Godot 端 GDScript 的上游实现。本仓库是在它基础上的修复版，与原作者无隶属关系。
+- **[akira399/dsh-godot-skill](https://github.com/akira399/dsh-godot-skill)** —— `godot-4-development` 技能的上游实现（MIT，© 2026 akira399）。技能正文逐字合入本仓库的 `plugin/skills/godot-4-development/`，许可文本随目录一起分发；本插件只在其前追加一段工具配合说明，不改动原文。
+- **[Godot Engine 文档](https://docs.godotengine.org/zh-cn/4.x/about/list_of_features.html)** —— `godot-4-development` 技能依据官方《特性列表》整理，类参考与教程链接均指向官方文档。
+- **[DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)** —— 插件所依赖的宿主框架，以及 `skills` / `tools` / `systemPrompt` 的服务契约。
 
 ## 许可证
 

@@ -2,7 +2,7 @@
 
 # dsh-godot-bridge
 
-[![version](https://img.shields.io/badge/version-0.1.6-58a6ff?style=flat-square)](https://github.com/QiNuoTu/dsh-godot-bridge/releases)
+[![version](https://img.shields.io/badge/version-0.1.7-58a6ff?style=flat-square)](https://github.com/QiNuoTu/dsh-godot-bridge/releases)
 [![DSH](https://img.shields.io/badge/DSH-0.2.2%20~%200.3.0-1f6feb?style=flat-square)](https://github.com/deepseek-ai/deepseek-harness)
 [![Godot](https://img.shields.io/badge/Godot-4.x-478cbf?style=flat-square&logo=godotengine&logoColor=white)](https://godotengine.org)
 [![license](https://img.shields.io/badge/license-MIT-3fb950?style=flat-square)](LICENSE)
@@ -10,9 +10,13 @@
 
 **[中文](README.md) · [English](README.en.md)**
 
-DSH Plugin: Enables interaction with Godot 4.x through TCP server; 17 tools covering scene inspection, scene building, input injection, screenshotting, eval, headless running, and project file editing.
+DSH plugin for **full-stack Godot 4.x game development**. 12 tools drive a running game through its in-game TCP interaction server — scene inspection, scene building, input injection, screenshots, `eval`, headless runs, project file editing and export — alongside two on-demand skills: `godot-bridge` (the tool operating contract) and `godot-4-development` (full-stack development knowledge covering renderer choice, 2D/3D graphics and physics, GDScript/C#, shaders, audio, animation, UI, i18n and export).
 
-> **This is a fix fork of [Smalldy/godot-bridge](https://github.com/Smalldy/godot-bridge).** Not affiliated with the upstream author.
+Planning, coding, scene assembly, debugging, screenshot verification and releasing — one plugin covers the whole loop, not just a set of remote-control commands.
+
+> **This repository is a fix fork of [Smalldy/godot-bridge](https://github.com/Smalldy/godot-bridge).** The in-game TCP interaction server, the command set and all Godot-side GDScript come from that project — thanks to [Smalldy](https://github.com/Smalldy) for the foundation. Not affiliated with the upstream author.
+>
+> Thanks also to [akira399/dsh-godot-skill](https://github.com/akira399/dsh-godot-skill) (the `godot-4-development` skill, MIT) and [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) (the host framework). Full credits [below](#credits).
 
 ## Requirements
 
@@ -24,28 +28,98 @@ DSH Plugin: Enables interaction with Godot 4.x through TCP server; 17 tools cove
 
 ## Install
 
+From npm (recommended):
+
+```bash
+dsh plugin --profile desktop add dsh-godot-bridge
+```
+
+Or install the package directly and inspect it first:
+
+```bash
+npm install -D dsh-godot-bridge
+npx -p @deepseek-ai/dsh dsh plugin --profile desktop add dsh-godot-bridge
+```
+
+From GitHub source:
+
 ```bash
 dsh plugin --profile web add github:QiNuoTu/dsh-godot-bridge
 ```
 
 Restart DSH, then set the engine path once — Plugins → dsh-godot-bridge → **Godot engine path**, or let the model call `godot_set_engine_path`.
 
+> After upgrading to 0.1.7, restart DSH and re-run `godot_run_project`: the in-game autoload protocol moved to 4, and older instances are now rejected explicitly instead of being silently adopted.
+
 ## Tools
 
 | Group | Tools |
 |---|---|
 | Engine & instance | `godot_set_engine_path` · `godot_ping` · `godot_run_project` · `godot_stop_project` · `godot_get_debug_output` |
-| Runtime interaction | `godot_command` · `godot_screenshot` |
+| Runtime interaction | `godot_command` · `godot_screenshot` · `godot_command_spec` |
 | Headless | `godot_run_headless` · `godot_headless_op` · `godot_validate_script` |
-| Project & export | `godot_set_project_setting` · `godot_manage_autoloads` · `godot_manage_input_map` · `godot_manage_export_presets` · `godot_create_script` · `godot_create_project` · `godot_export_project` |
+| Project & export | `godot_project_op` — one entry point, seven branches: `create_project` · `create_script` · `set_setting` · `manage_autoloads` · `manage_input_map` · `manage_export_presets` · `export` |
 
-`godot_command` carries ~100 in-game commands (scene tree, properties, input, animation, physics, UI, audio, networking). Parameter keys are documented in [`.agents/skills/godot-command-api/references/parameters.md`](.agents/skills/godot-command-api/references/parameters.md), generated from the server source.
+`godot_project_op` validates parameters per branch: a misspelled or extra key is rejected with that branch's accepted keys instead of silently doing nothing.
+
+`godot_command` carries ~100 in-game commands (scene tree, properties, input, animation, physics, UI, audio, networking). Each command's parameter keys and valid actions are extracted from the server source: run `npm run docs:params`, which writes `.agents/skills/godot-command-api/references/parameters.md` (a build artifact, not committed).
+
+`godot_command_spec` looks those keys up on demand: no arguments lists the commands, `command` gives that command's actions and top-level keys, and adding `action` narrows it to that branch. Every call returns only the current slice, never the whole table. The index it reads is also generated to `plugin/command-spec.json` and ships with the package.
+
+### Loaded on demand (skill + tool gating)
+
+When the host provides the `skills` service (`@deepseek-ai/dsh-skill` plus `dsh-tool-skill`), the plugin switches to on-demand mode, and unrelated tasks stop paying for Godot every turn. Two skills ship with the package:
+
+| Skill | Content | Load it when | Origin |
+|---|---|---|---|
+| `godot-bridge` | Tool operating contract: launch channel, instance ownership, debugger vs eval, ports and protocol | Before using any `godot_*` tool | This repository |
+| `godot-4-development` | Godot 4 full-stack development knowledge: renderers, 2D/3D, GDScript/C#, shaders, animation, UI, export | Writing scripts, building scenes, implementing gameplay | Merged from [akira399/dsh-godot-skill](https://github.com/akira399/dsh-godot-skill) (MIT) |
+
+- The **12 `godot_*` tools** enter the model schema only after either skill loads. Two ways to load one: the model calls `skill` on its own from the description, or the user types `/godot-bridge` or `/godot-4-development`. After a `resume` or `fork`, the `godot_*` declarations retained in the request header restore the state — no reload needed.
+- Contract and tools are driven by one state. Without that service the plugin falls back to resident prompt sections plus always-visible tools, so behavior never regresses. `skills` is an optional dependency and is deliberately absent from the entry's `inject` array — a host without it must still load the plugin.
+
+> `godot-4-development` now ships in this repository (`plugin/skills/godot-4-development/`), so **you no longer need** to install `dsh-godot-skill` separately — both register the same name, and installing both only adds a shadowed duplicate to the catalog.
 
 ### Two rules that matter
 
 **Start Godot only through `godot_*` tools.** Godot writes `user://` logs at startup; the file sandbox blocks those writes for shell-spawned processes and the engine dies with signal 11. The plugin spawns Godot via the unconfined subprocess service.
 
 **Never kill a Godot process yourself.** An editor-launched instance shares the editor process. `godot_run_project` adopts a running instance instead of duplicating it, and `godot_stop_project` refuses instances it did not start.
+
+## Tested
+
+A dedicated test project (Godot 4.7.2 stable, Forward+, RTX 3060), driven entirely through `godot_*` tools — no editor, no hand-edited project files. Every change was verified as "set a value → take a screenshot → look at it": a `success` receipt does not count, a changed frame does.
+
+### Performance
+
+| Metric | Before | After | Gain |
+|---|---|---|---|
+| Ordinary command (get_property / scene tree / eval) | 790–824 ms | **26–29 ms** | ~28× |
+| Screenshot | 942 ms | **73–94 ms** | ~11× |
+| 8-command batch | — | 224 ms | — |
+
+The diagnosis: a raw TCP client sending 6 commands on one connection took about **1 ms each** — of those 800 ms, the engine accounted for 1 ms and the rest was the plugin spawning a `node` process per command. Moving to an in-process long-lived connection brought it back to milliseconds.
+
+Commands travel over one long-lived socket inside the plugin process (responses matched by `id`, serialized per port — the server rejects concurrent requests with `_busy`). If the connection cannot be established it falls back to the spawn path, matching the old behavior. A timeout **after** a request was sent is never retried, so a command with side effects cannot run twice. Eight concurrent commands take the same time as eight serial ones — the server still handles them one at a time, which is not a bottleneck at 26 ms a call.
+
+### Coverage
+
+2D and 3D main paths all pass: scene tree / UI / performance queries, keyboard and mouse injection, property reads and writes, method calls, `eval`, scene instantiation and switching, physics frame stepping, signals, group and class search; on the 3D side, rendering and screenshots, material hot-swapping, runtime object creation, camera control, RigidBody3D free fall (theoretical 0.2, stopped at 0.190), raycasts, particles, and environment fog/glow.
+
+### Fixed in this round (all re-verified)
+
+| Problem | Fix |
+|---|---|
+| 800 ms per-command latency | In-process long-lived connection, 26–29 ms |
+| `get_property` returned `success/null` for a missing property | Reports an error with `available_properties` |
+| Screenshots only came back as base64 | `save_path` writes the PNG and returns `path` |
+| `environment` declared only `get` but accepted `set` | Branch made explicit, `actions` is `["get","set"]` |
+| Missing action behaved ambiguously | Explicit `action is required: get or set` |
+| Unknown parameter keys were dropped silently | Response carries `warnings`, valid keys still apply |
+
+### Not covered
+
+`multiplayer` / `rpc` / `websocket` / `http_request`, all `audio_*`, `navigation_*` and `path_3d`, the export branch, `godot_run_headless` batch mode, XR and mobile, and long-run stability (about 50 minutes in one session, no leak observed but not enough to conclude).
 
 ## Fixes over upstream
 
@@ -55,16 +129,32 @@ Restart DSH, then set the engine path once — Plugins → dsh-godot-bridge → 
 - `viewport` / `environment` no longer create nodes without an explicit `action`
 - Protocol version handshake: stale in-game autoloads are reported, not silently adopted
 - Headless runs no longer attempt to bind the interaction port
+- `get_property` reports an error with the available property names instead of returning `success:true, value:null`
+- `set_property` checks that the property exists and that the type matches before writing, reporting expected vs actual
+- `screenshot` accepts `save_path` and lets the game write the PNG itself, instead of returning base64 only
+- Commands use a long-lived in-process connection instead of spawning a `node` child process per command (measured 126.8ms → 6.9ms)
+- `environment` declares its `set` action (previously only `get` was listed, so following the spec called `get` and silently changed nothing); a misspelled action is now rejected instead of being treated as `set`
+- Unknown parameter keys are reported as `warnings` in the response (they used to be silently skipped by `params.has()`, and `success: true` made it look like the setting applied)
 
 ## Development
 
 ```bash
 npm run check     # plugin contract
-npm test          # regression suite (protocol guards + param wrapping)
+npm test          # regression tests (parameter wrapper, await_signal, activation gate)
+npm run docs:params   # regenerate the command/action index from the server source
 
 # on-machine regression that needs a Godot binary (signal argument passing)
 $GODOT --headless --path . --script scripts/test/signal_arity.gd
 ```
+
+## Credits
+
+This plugin builds on work from projects upstream and downstream of it:
+
+- **[Smalldy/godot-bridge](https://github.com/Smalldy/godot-bridge)** — the upstream in-game TCP interaction server, command set and all Godot-side GDScript. This repository is a fixed fork of it, not affiliated with the original author.
+- **[akira399/dsh-godot-skill](https://github.com/akira399/dsh-godot-skill)** — the upstream implementation of the `godot-4-development` skill (MIT, © 2026 akira399). Its body is merged verbatim into `plugin/skills/godot-4-development/` with the license text distributed alongside; this plugin only prepends a short note about working with the tools and does not alter the original.
+- **[Godot Engine documentation](https://docs.godotengine.org/en/4.x/about/list_of_features.html)** — the `godot-4-development` skill is organized around the official feature list, and its class-reference and tutorial links point at the official docs.
+- **[DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)** — the host framework the plugin runs on, and the `skills` / `tools` / `systemPrompt` service contracts.
 
 ## License
 

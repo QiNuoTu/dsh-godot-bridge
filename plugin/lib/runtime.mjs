@@ -11,6 +11,7 @@
  *   6. 无头与静态操作
  *   7. 项目文件读写与 autoload 安装
  *   8. 运行时工具的前置检查
+ *   9. 激活：按需 skill（宿主支持时）、常驻小节降级、停时清理
  *
  * 约定：本模块只暴露 `createRuntime()`，返回的 rt 对象是工具层唯一入口。
  * 可变状态全部来自 state.mjs 的 live binding，因此跨模块读取永远是最新值。
@@ -29,6 +30,7 @@ import {
   parseDebuggerTrace,
 } from '../debug-guard.mjs'
 import { BRIDGE, PORT, PROMPT_SECTIONS } from './constants.mjs'
+import { createBridge } from './bridge.mjs'
 import { getSection, setSectionKey } from './godot-format.mjs'
 import { newToken, normalizeAbs } from './json.mjs'
 import {
@@ -370,17 +372,22 @@ export function createRuntime(ctx, config, opts) {
   }
 
   // 协议版本闸门。旧版 autoload 会应答老命令（get_performance 等），但插件
-  // 升级后新增的命令在它上面完全静默失效——没有这道闸，界面会显示"接管成功"
-  // 而实际一条新功能都不生效。宁可明确报错，也不要不声不响地降级。
-  // 服务端在 get_instance_info 里上报 `protocol`；加新命令时两边一起 +1。
-  const PROTOCOL = 2
+  // 升级后新增的命令或改变的返回契约在它上面完全静默失效——没有这道闸，界面
+  // 会显示"接管成功"而实际一条新行为都不生效。宁可明确报错，也不要无声降级。
+  // 服务端在 get_instance_info 里上报 `protocol`；加新命令或改返回契约时两边
+  // 一起 +1。
+  const PROTOCOL = 4
   function requireCurrentProtocol(inst) {
     const proto = Number(inst && inst.protocol)
     if (Number.isFinite(proto) && proto >= PROTOCOL) return null
     return {
       error: 'The Godot instance answering on this port is running an older McpInteractionServer autoload (protocol '
         + (Number.isFinite(proto) ? String(proto) : 'unknown')
-        + '; this plugin requires ' + PROTOCOL + '). Commands added after that build - await_signal_poll, manage_group list, the stricter action defaults - would silently do nothing. Stop that instance (F8 in the editor, or quit in-game) and call godot_run_project again: it rewrites <project>/autoload/mcp_interaction_server.gd whenever the on-disk copy differs from the shipped one.',
+        + '; this plugin requires ' + PROTOCOL + '). Those older builds silently lose real behavior: get_property'
+        + ' returns success/null for a missing property, set_property skips type checking, screenshot cannot write'
+        + ' straight to disk with save_path, and unknown parameter keys are dropped without a warning. Stop that'
+        + ' instance (F8 in the editor, or quit in-game) and call godot_run_project again: it rewrites'
+        + ' <project>/autoload/mcp_interaction_server.gd whenever the on-disk copy differs from the shipped one.',
       protocol: Number.isFinite(proto) ? proto : null,
     }
   }
@@ -540,10 +547,36 @@ export function createRuntime(ctx, config, opts) {
   }
 
   // ── 5. 游戏内 TCP 桥通信 ─────────────────────────────────────────────────
+  //
+  // 两条路径，同一份结果：
+  //   1. 进程内长连接（lib/bridge.mjs）——默认路径。旧实现每条命令 spawn 一个
+  //      `node -e` 子进程，那 0.6–0.9s 几乎全是 Node 冷启动，不是 TCP 往返。
+  //   2. spawn 一次性 node 桥——降级路径。只在长连接**没能送出请求**时使用
+  //      （连接被拒/超时/未发出即中断）；请求已发出后的超时不降级，否则一条
+  //      有副作用的命令会被执行两次。
+  const bridge = createBridge()
+
+  ctx.effect(function () {
+    return function () { bridge.closeAll() }
+  })
+
   async function runGameCommand(command, params, timeoutMs, signal, port) {
+    const limit = Number.isFinite(Number(timeoutMs)) && Number(timeoutMs) > 0 ? Number(timeoutMs) : 20000
+    const targetPort = Number.isInteger(port) && port > 0 && port <= 65535
+      ? port
+      : ((godot && Number.isInteger(godot.port)) ? godot.port : PORT)
+
+    try {
+      const viaSocket = await bridge.send(targetPort, command, params, limit, signal)
+      if (viaSocket !== null) return viaSocket
+    } catch (e) {}
+
+    return await runGameCommandViaSpawn(command, params, limit, signal, targetPort)
+  }
+
+  async function runGameCommandViaSpawn(command, params, timeoutMs, signal, targetPort) {
     const node = await getNodePath()
     const root = await getWorkspaceRoot()
-    const targetPort = Number.isInteger(port) && port > 0 && port <= 65535 ? port : ((godot && Number.isInteger(godot.port)) ? godot.port : PORT)
     let handle
     try {
       handle = subprocess.spawn({
@@ -855,16 +888,43 @@ export function createRuntime(ctx, config, opts) {
     return null
   }
 
-  // ── 9. 激活：常驻 system-prompt 与清理 ──────────────────────────────────
+  // ── 9. 常驻小节（降级路径）与停时清理 ──────────────────────────────────
+  //
+  // 约束的**首选**投递路径是按需 skill，但登记它的地方是 activation.mjs——
+  // 那里同时决定工具可见性，两件事必须共享同一份状态。这里只负责在没有
+  // `skills` 服务时兜底注册常驻小节，并把撤销句柄交出去：activation 注册
+  // skill 成功后会调用 dropResidentSections()，避免同一份约束在两处重复。
   const systemPrompt = ctx.systemPrompt
-  if (systemPrompt) {
+  const sectionDisposers = []
+
+  /** 注册 4 段常驻小节。幂等：已有在用的小节时不重复注册。 */
+  function registerResidentSections() {
+    if (!systemPrompt || sectionDisposers.length > 0) return
     try {
       for (const section of PROMPT_SECTIONS) {
-        ctx.effect(function () {
+        sectionDisposers.push(ctx.effect(function () {
           return systemPrompt.section(section)
-        })
+        }))
       }
     } catch (e) {}
+  }
+
+  registerResidentSections()
+
+  /** 撤离常驻小节（skill 接管后由 activation 调用；幂等）。 */
+  function dropResidentSections() {
+    for (const dispose of sectionDisposers.splice(0)) {
+      try { dispose() } catch (e) {}
+    }
+  }
+
+  /**
+   * 恢复常驻小节。用于「skill 注册成功、但加载失败」这一条路径：门禁必须
+   * 解除（宁可全量暴露也不能把插件锁死），而约束也不能凭空消失——撤掉的
+   * 小节要原样回来，回到与「宿主没有 skills 服务」等价的状态。
+   */
+  function restoreResidentSections() {
+    registerResidentSections()
   }
 
   // 插件停止时清理 Godot 子进程（对齐 MCP server 清理）。只终止受管进程；
@@ -903,5 +963,8 @@ export function createRuntime(ctx, config, opts) {
     resolveGodotPath,
     getWorkspaceRoot,
     diagnoseCrash,
+    // 激活：skill 接管后撤销常驻小节（由 activation.mjs 调用）
+    dropResidentSections,
+    restoreResidentSections,
   }
 }

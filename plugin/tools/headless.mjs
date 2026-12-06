@@ -28,7 +28,7 @@ export function createHeadlessTools(defineTool, rt) {
   return [
     defineTool({
       name: 'godot_run_headless',
-      description: 'Run the Godot project (or a scene, or a test script) headlessly as a NON-INTERACTIVE batch run, through the unconfined subprocess service: `godot --headless --path <project> [--quit-after N] [--script <script.gd>]`. This is the safe tool for "headlessly run scenes / main-loop logic / tests and hand back stdout-stderr" — it SOLELY spawns Godot via the unconfined subprocess service, so Godot\'s user:// log writes never hit the file sandbox (unlike launching godot --headless through pwsh/bash, which crashes it with signal 11). IMPORTANT: pass --quit-after (Godot-bundled arg that quits after N frames) or use a script that calls get_tree().quit(), otherwise a headless scene loops forever and this tool kills it on timeout. Returns stdout, stderr, exit code, and a sandbox-crash diagnosis when applicable.',
+      description: 'Run the project, a scene or a test script headlessly as a NON-INTERACTIVE batch: `godot --headless --path <project> [--quit-after N] [--script <script.gd>]`, spawned through the unconfined subprocess service so user:// writes never hit the file sandbox (a shell-launched headless Godot dies with signal 11). IMPORTANT: pass quit_after, or make the script call get_tree().quit() - otherwise a headless scene loops forever and this tool kills it on timeout. Returns stdout, stderr, exit code, and a sandbox-crash diagnosis when applicable.',
       properties: {
         project_path: { type: 'string', description: 'Godot project path (default: current session workspace)' },
         scene: { type: 'string', description: 'Optional scene to run relative to the project, e.g. scenes/main/main_menu.tscn' },

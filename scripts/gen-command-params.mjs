@@ -41,7 +41,10 @@ for (let i = 0; i < dispatch.length; i++) {
   const m = dispatch[i].match(/^\t\t"([a-z_0-9]+)":\s*$/)
   if (!m) continue
   for (let j = i + 1; j < Math.min(i + 4, dispatch.length); j++) {
-    const c = dispatch[j].match(/(?:await\s+)?(\w+)\(params\)/)
+    // 处理函数可以不带 params（例如 _cmd_screenshot()、_cmd_get_performance()），
+    // 早先只认 `(params)` 会把这类命令整条漏掉——查询工具于是告诉模型
+    // "没有这个命令"，比不查更糟。
+    const c = dispatch[j].match(/(?:await\s+)?([A-Za-z_]\w*)\(/)
     if (c) { routes.push({ command: m[1], fn: c[1] }); break }
     if (/^\t\t\S/.test(dispatch[j])) break
   }
@@ -208,21 +211,57 @@ gdLines.push('}')
 fs.mkdirSync(path.dirname(OUT), { recursive: true })
 fs.writeFileSync(OUT, md.join('\n'), 'utf8')
 
+// 机器可读索引：给 godot_command_spec 按需切片用。md 是给人读的全文，
+// JSON 是给模型查单条的——整表 14 KB，一次读进去不划算，所以只读这个文件
+// 的对应切片。它随包发布（在 plugin/ 下），生成物不进 .gitignore。
+const spec = { generator: 'scripts/gen-command-params.mjs', commands: {}, enums: {} }
+for (const s of schema) {
+  const actions = {}
+  for (const a of s.actions) actions[a.name] = a.keys
+  spec.commands[s.command] = { actions, keys: s.topKeys }
+  if (s.enums.length > 0) {
+    const enums = {}
+    for (const e of s.enums) enums[e.name] = e.values
+    spec.enums[s.command] = enums
+  }
+}
+const SPEC_OUT = path.join(ROOT, 'plugin', 'command-spec.json')
+fs.writeFileSync(SPEC_OUT, JSON.stringify(spec), 'utf8')
+
 const BEGIN = '# BEGIN GENERATED ACTIONS'
 const END = '# END GENERATED ACTIONS'
 const bi = src.indexOf(BEGIN)
 const ei = src.indexOf(END)
 if (bi < 0 || ei < 0) throw new Error('mcp_interaction_server.gd 里缺少 GENERATED ACTIONS 标记区')
 
+// 参数键白名单：命令体级键 ∪ 各 action 分支键。服务端拿它做未知键检查，
+// 拼错的键不再被 params.has() 静默跳过。
+const paramMap = {}
+for (const s of schema) {
+  const keys = new Set(s.topKeys)
+  for (const a of s.actions) for (const k of a.keys) keys.add(k)
+  if (keys.size > 0) paramMap[s.command] = Array.from(keys).sort()
+}
+const paramLines = ['const PARAM_SETS: Dictionary = {']
+for (const cmd of Object.keys(paramMap).sort()) {
+  paramLines.push('\t"' + cmd + '": [' + paramMap[cmd].map((k) => '"' + k + '"').join(', ') + '],')
+}
+paramLines.push('}')
+
 const head = src.slice(0, bi)
 const tail = src.slice(ei + END.length)
 const block = BEGIN + ' — 由 npm run docs:params 生成，勿手改\n'
   + '# 每个命令的合法 action，用于 Unknown action 报错时直接列出来。\n'
   + gdLines.join('\n') + '\n'
-  + END
+  + END + '\n\n'
+  + '# BEGIN GENERATED PARAMS — 由 npm run docs:params 生成，勿手改\n'
+  + '# 每个命令读取的参数键；派发时比对该表，未列出的键以 warnings 回报。\n'
+  + paramLines.join('\n') + '\n'
+  + '# END GENERATED PARAMS'
 fs.writeFileSync(GD, head + block + tail, 'utf8')
 
 console.log('命令: ' + schema.length + '（带 action: ' + withActions.length + '，无 action: ' + plain.length + '）')
 console.log('ACTION_SETS: ' + sortedCmds.length + ' 条')
 console.log('枚举表: ' + withEnums.reduce((n, s) => n + s.enums.length, 0) + ' 项')
 console.log('写入 ' + path.relative(ROOT, OUT))
+console.log('写入 ' + path.relative(ROOT, SPEC_OUT))

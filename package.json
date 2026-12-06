@@ -1,7 +1,18 @@
 {
   "name": "dsh-godot-bridge",
-  "version": "0.1.6",
-  "description": "DSH plugin: launch and drive a running Godot 4.x game through its in-game TCP interaction server. Community fix of Smalldy/godot-bridge.",
+  "version": "0.1.7",
+  "description": "DSH 插件：Godot 4.x 全栈游戏开发。12 个工具通过 TCP 交互服务器驱动运行中的游戏（场景检视、场景搭建、输入注入、截图、eval、无头运行、项目文件编辑与导出），随包提供 godot-bridge（工具操作契约）与 godot-4-development（全栈开发知识）两个按需加载技能。",
+  "license": "MIT",
+  "keywords": [
+    "dsh",
+    "dsh-plugin",
+    "deepseek-harness",
+    "godot",
+    "godot-engine",
+    "godot-plugin",
+    "game-development",
+    "ai-agent"
+  ],
   "type": "module",
   "main": "plugin/dsh-godot-bridge.mjs",
   "exports": {
@@ -16,19 +27,9 @@
     "README.en.md",
     "LICENSE"
   ],
-  "keywords": [
-    "dsh",
-    "dsh-plugin",
-    "deepseek-harness",
-    "godot",
-    "godot-engine",
-    "godot-plugin",
-    "game-development",
-    "ai-agent"
-  ],
   "scripts": {
     "check": "node scripts/check-plugin-contract.mjs",
-    "test": "node --test scripts/test/eval-guard.test.mjs scripts/test/await-signal.test.mjs",
+    "test": "node --test scripts/test/eval-guard.test.mjs scripts/test/await-signal.test.mjs scripts/test/activation.test.mjs scripts/test/command-spec.test.mjs scripts/test/project-op.test.mjs scripts/test/server-contract.test.mjs scripts/test/bridge.test.mjs scripts/test/tool-args.test.mjs",
     "docs:params": "node scripts/gen-command-params.mjs"
   },
   "peerDependencies": {
@@ -43,7 +44,6 @@
       "optional": true
     }
   },
-  "license": "MIT",
   "repository": {
     "type": "git",
     "url": "https://github.com/QiNuoTu/dsh-godot-bridge.git"

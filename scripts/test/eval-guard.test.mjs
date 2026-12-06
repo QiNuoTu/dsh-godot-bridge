@@ -67,10 +67,13 @@ test('diagnostic mode returns the eval-disabled warning and a next step', () => 
   assert.match(note.warning, /eval is disabled/)
   assert.match(note.next, /godot_run_headless --script/)
   assert.equal(debuggerNote(false), null)
-  assert.match(BRIDGE, /DIAGNOSTIC mode/)
-  assert.match(BRIDGE, /eval is DISABLED/)
+  // 这些短语守的是「模型能否从工具描述里认出诊断模式」——精简描述时只允许
+  // 改措辞，不允许丢掉这三件事：默认无调试器、诊断模式下 eval 被拒、脚本
+  // 报错会给 debuggerTrace 而不是挂住。
+  assert.match(BRIDGE, /no local debugger by default/)
+  assert.match(BRIDGE, /DIAGNOSTIC only: the debugger is attached/)
+  assert.match(BRIDGE, /eval is refused/)
   assert.match(BRIDGE, /debuggerTrace/)
-  assert.match(BRIDGE, /NO local debugger by default/)
   assert.match(BRIDGE, /Default false/)
 })
 

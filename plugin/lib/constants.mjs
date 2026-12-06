@@ -75,6 +75,35 @@ export const HEADLESS_OPS = [
 ]
 
 /**
+ * godot_project_op 的分支枚举。
+ *
+ * 这七个原本是各自独立的工具（合计约 580 token 的 schema，每轮常驻）。
+ * 合并成一个分派工具后只剩一份描述，代价是参数不再有逐字段 schema——
+ * 所以每条分支的合法键必须在工具层显式校验并回报，绝不能让拼错的键
+ * 悄悄失效（那正是 get_property 静默返回 null 的同类问题）。
+ */
+export const PROJECT_OPS = [
+  'create_project',
+  'create_script',
+  'set_setting',
+  'manage_autoloads',
+  'manage_input_map',
+  'manage_export_presets',
+  'export',
+]
+
+/** 每个分支接受的参数键。未知键在工具层直接报错并列出该分支的合法键。 */
+export const PROJECT_OP_KEYS = {
+  create_project: ['project_name', 'dotnet', 'features'],
+  create_script: ['script_path', 'extends', 'class_name', 'methods', 'source'],
+  set_setting: ['section', 'key', 'value', 'value_type'],
+  manage_autoloads: ['action', 'name', 'script_path', 'enabled'],
+  manage_input_map: ['action', 'action_name', 'key', 'keycode', 'deadzone'],
+  manage_export_presets: ['action', 'name', 'platform', 'runnable'],
+  export: ['preset_name', 'output_path', 'debug', 'godot_path'],
+}
+
+/**
  * Godot 4 物理键码（KEY_SPECIAL = 4194304；ASCII 键即其 ASCII 值）。
  */
 export const GODOT_KEYCODES = {
@@ -89,7 +118,104 @@ export const GODOT_KEYCODES = {
 }
 
 /**
- * 常驻 system-prompt 段落（四条）。
+ * 按需加载的操作手册（skill）。
+ *
+ * 主路径：宿主提供 `skills` 服务时，注册为 runtime skill。catalog 里只留一行
+ * description，正文只在模型真正开始做 Godot 工作时加载——于是无关任务不再
+ * 每轮为这份约束付费。`description` 是 catalog 唯一可见的部分（默认上限 500
+ * 字符），因此要写「何时该加载」，不是内容摘要。
+ *
+ * 名字是 kebab-case，runtime provider 的 rank 低于项目层：用户在自己项目里
+ * 放同名 skill 可以覆盖插件版本，无需改动插件本体。
+ *
+ * `source` 必须显式给字符串：注册路径的校验（validateRuntimeSkill）只看
+ * name / description / invocation，但**加载**路径的校验（validateDefinition）
+ * 还要求 source 是字符串，缺了它会在 skill({name:"godot-bridge"}) 时抛
+ * `loaded skill "..." source must be a string` —— 比注册失败更隐蔽，因为
+ * 目录里明明看得见。
+ */
+export const SKILL = {
+  name: 'godot-bridge',
+  description: 'Drive a Godot 4.x project with the godot_* tools: launch or adopt a running instance, inject input, inspect the scene tree, screenshot, eval, run headless or export. Load this before any Godot work - Godot must always be started through these tools, never through a shell, or it crashes with signal 11.',
+  source: 'dsh-godot-bridge',
+  content: [
+    '# Driving Godot 4.x with the godot_* tools',
+    '',
+    'Loading this skill unlocks the `godot_*` tools for this session. The tools carry their',
+    'own parameter docs; this is the operating contract that spans all of them.',
+    '',
+    'Before building a `params` object for an unfamiliar `godot_command`, call',
+    '`godot_command_spec` with that command name (add `action` when the command dispatches on',
+    'it). It returns only that branch\'s keys. Never guess key names: a misspelled or omitted',
+    'key silently does nothing in the game, which looks like a broken bridge and is not one.',
+    '',
+    '## Launch channel - the one thing that silently breaks',
+    '',
+    'ALWAYS start Godot through a `godot_*` tool, NEVER through pwsh/bash. Godot writes its',
+    '`user://` logs and config at startup; the file sandbox blocks writes from shell-spawned',
+    'processes, so a shell-launched Godot dies with signal 11 (segmentation fault). The tools',
+    'spawn Godot through the unconfined subprocess service and never hit this.',
+    '',
+    '- interactive run -> `godot_run_project`',
+    '- batch / headless scene or logic run -> `godot_run_headless`',
+    '- static scene or resource edits with no running game -> `godot_headless_op`',
+    '- exports -> `godot_export_project`',
+    '',
+    'If a result carries `diagnosis: "sandbox-crash"`, the launch channel is the cause, not a',
+    'project bug. Re-run through a `godot_*` tool; do not keep retrying the shell command.',
+    '',
+    '## Engine path',
+    '',
+    'If a tool reports that no engine path is configured, do NOT search the filesystem for',
+    'Godot. Ask the user where their executable is, then persist it with',
+    '`godot_set_engine_path`. Ask for the real exe, never a version-manager shim.',
+    '',
+    '## Debugger versus eval',
+    '',
+    '`godot_run_project` runs WITHOUT the local debugger by default, so `godot_command` with',
+    '`command: "eval"` works. `debug: true` is DIAGNOSTIC mode: the debugger is attached, eval',
+    'is refused, and a script error ends that run with a `debuggerTrace` instead of hanging.',
+    'Use it only to recover a multi-frame stack; to run code, prefer',
+    '`godot_run_headless --script`.',
+    '',
+    '## Instance ownership',
+    '',
+    'NEVER terminate Godot processes yourself (taskkill, Stop-Process, kill). A',
+    'user/editor-launched instance shares the editor process, so killing it takes the whole',
+    'editor down.',
+    '',
+    '- `godot_run_project` ADOPTS a running instance of the same project (`external: true`)',
+    '  instead of starting a duplicate.',
+    '- `godot_stop_project` refuses instances the plugin did not start.',
+    '- To stop a user instance, have the user press F8 in the editor, or send',
+    '  `eval get_tree().quit()`.',
+    '- For a fresh plugin-managed instance, pass a free `port`.',
+    '',
+    '## Ports and protocol',
+    '',
+    'The interaction server defaults to port 9090. If another project occupies it,',
+    '`godot_run_project` falls back to 9091+ or takes the `port` you pass. The in-game autoload',
+    'reports a `protocol` version; a stale autoload is rejected with an explicit error rather',
+    'than silently accepting commands that would do nothing. When that happens, stop the',
+    'instance and call `godot_run_project` again - it rewrites the vendored',
+    '`autoload/mcp_interaction_server.gd`.',
+    '',
+    '## Usual flow',
+    '',
+    '1. `godot_run_project` - installs the McpInteractionServer autoload automatically.',
+    '2. `godot_ping` when you need to confirm the server answers.',
+    '3. `godot_command` for scene, property and input work; `godot_screenshot` to look.',
+    '4. `godot_get_debug_output` to read captured stdout/stderr incrementally.',
+    '5. `godot_validate_script` after editing GDScript; `godot_headless_op` for static edits.',
+  ].join('\n'),
+}
+
+/**
+ * 常驻 system-prompt 段落（四条）——**降级路径**。
+ *
+ * 只在宿主没有 `skills` 服务（未挂 @deepseek-ai/dsh-skill）时启用：此时没有
+ * 按需加载的通道，为了不丢掉这些操作约束，只能退回常驻注入。宿主一旦提供
+ * skills，runtime 会注册 SKILL 并撤销这些小节，避免同一份约束在两处重复。
  *
  * 定位：这些是「怎么正确驱动 Godot」的操作约束，不是「该对用户说什么」的
  * 宣传语。插件只应说明自己的工具怎么用；替作者向用户喊话属于 prompt

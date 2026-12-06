@@ -10,6 +10,10 @@ var _buffer: String = ""
 var _busy: bool = false
 var _busy_since: float = 0.0
 var _current_id: Variant = null
+# 本条命令里索引未声明的参数键。派发前算好，_send_response 时附进回执——
+# 只警告不阻断：白名单来自源码提取，可能不全，但"以为设了其实没设"的排查
+# 成本远高于一条提示。
+var _unknown_keys: Array = []
 const DEFAULT_PORT: int = 9090
 var _port: int = DEFAULT_PORT
 var _token: String = ""
@@ -164,10 +168,21 @@ func _handle_command(json_str: String) -> void:
 	var command: String = data.get("command", "")
 	var params: Dictionary = data.get("params", {})
 
+	# 参数键校验：只对该命令在索引里有声明（PARAM_SETS）时生效，未声明的键
+	# 在回执里以 warnings 呈现。拼错的键本来会被 params.has() 静默跳过，
+	# 调用方看到 success 就以为设上了。
+	_unknown_keys = []
+	if PARAM_SETS.has(command):
+		var allowed: Array = PARAM_SETS[command]
+		for raw_key in params.keys():
+			var key: String = str(raw_key)
+			if not allowed.has(key):
+				_unknown_keys.append(key)
+
 	match command:
 		# Async commands (use await)
 		"screenshot":
-			await _cmd_screenshot()
+			await _cmd_screenshot(params)
 		"click":
 			await _cmd_click(params)
 		"key_press":
@@ -400,6 +415,10 @@ func _handle_command(json_str: String) -> void:
 func _send_response(data: Dictionary) -> void:
 	_busy = false
 	_busy_since = 0.0
+	# 未声明的参数键：附在回执里，让调用方知道这些键没生效。
+	if not _unknown_keys.is_empty() and not data.has("warnings"):
+		data["warnings"] = ["unknown parameter key(s): %s" % ", ".join(PackedStringArray(_unknown_keys))]
+	_unknown_keys = []
 	if _current_id != null and not data.has("id"):
 		data["id"] = _current_id
 	_current_id = null
@@ -433,7 +452,7 @@ const ACTION_SETS: Dictionary = {
 	"canvas_draw": ["clear"],
 	"csg": ["create", "configure"],
 	"debug_draw": ["line", "sphere", "box", "clear"],
-	"environment": ["get"],
+	"environment": ["get", "set"],
 	"gridmap": ["set_cell", "get_cell", "clear", "get_used"],
 	"input_action": ["set_strength", "add_action", "remove_action", "list"],
 	"input_state": ["query", "warp_mouse", "set_mouse_mode"],
@@ -478,6 +497,114 @@ const ACTION_SETS: Dictionary = {
 }
 # END GENERATED ACTIONS
 
+# BEGIN GENERATED PARAMS — 由 npm run docs:params 生成，勿手改
+# 每个命令读取的参数键；派发时比对该表，未列出的键以 warnings 回报。
+const PARAM_SETS: Dictionary = {
+	"3d_effects": ["effect_type", "name", "parent_path", "size"],
+	"add_collision": ["a_x", "a_y", "b_x", "b_y", "collision_layer", "collision_mask", "disabled", "height", "length", "parent_path", "radius", "shape_params", "shape_type", "size_x", "size_y", "size_z"],
+	"animation_control": ["action", "animation_name", "node_path", "position", "speed"],
+	"animation_tree": ["action", "node_path", "param_name", "param_value", "state_name"],
+	"audio_bus": ["bus_name", "mute", "solo", "volume"],
+	"audio_bus_layout": ["action", "bus_name", "send_to"],
+	"audio_effect": ["action", "bus_name", "effect_type", "enabled", "index", "properties"],
+	"audio_play": ["action", "bus", "from_position", "node_path", "pitch", "stream", "volume"],
+	"audio_spatial": ["action", "max_db", "max_distance", "node_path", "unit_size"],
+	"await_signal": ["node_path", "signal_name", "timeout"],
+	"await_signal_poll": ["token"],
+	"bone_pose": ["action", "node_path", "position", "rotation", "scale"],
+	"call_method": ["args", "method", "node_path"],
+	"camera_attributes": ["action", "auto_exposure", "dof_blur_amount", "dof_blur_far", "dof_blur_near"],
+	"canvas": ["action", "color", "layer", "name", "node_path", "offset", "parent_path", "visible"],
+	"canvas_draw": ["action", "color", "parent_path"],
+	"change_scene": ["scene_path"],
+	"click": ["button", "x", "y"],
+	"connect_signal": ["method", "node_path", "signal_name", "target_path"],
+	"create_animation": ["animation_name", "length", "library", "loop_mode", "node_path", "tracks"],
+	"create_joint": ["damping", "initial_offset", "joint_type", "length", "node_a_path", "node_b_path", "parent_path", "rest_length", "softness", "stiffness"],
+	"create_timer": ["autostart", "name", "one_shot", "parent_path", "wait_time"],
+	"csg": ["action", "csg_type", "height", "name", "node_path", "operation", "parent_path", "radius", "size"],
+	"debug_draw": ["action", "center", "color", "duration", "from", "radius", "size", "to"],
+	"disconnect_signal": ["method", "node_path", "signal_name", "target_path"],
+	"emit_signal": ["args", "node_path", "signal_name"],
+	"environment": ["action", "ambient_light_color", "ambient_light_energy", "background_color", "background_mode", "brightness", "contrast", "fog_density", "fog_enabled", "fog_light_color", "glow_bloom", "glow_enabled", "glow_intensity", "saturation", "ssao_enabled", "ssao_intensity", "ssao_radius", "ssr_enabled", "tonemap_mode"],
+	"eval": ["code"],
+	"find_nodes_by_class": ["class", "class_name", "root_path"],
+	"gamepad": ["device", "index", "type", "value"],
+	"get_node_info": ["node_path"],
+	"get_nodes_in_group": ["group"],
+	"get_property": ["node_path", "property"],
+	"gi": ["gi_type", "name", "parent_path", "size"],
+	"gridmap": ["action", "item", "node_path", "orientation", "x", "y", "z"],
+	"http_request": ["body", "headers", "method", "timeout", "url"],
+	"input_action": ["action", "action_name", "key", "strength"],
+	"input_state": ["action", "mouse_mode", "x", "y"],
+	"instantiate_scene": ["parent_path", "scene_path"],
+	"key_hold": ["action", "key"],
+	"key_press": ["action", "key", "pressed"],
+	"key_release": ["action", "key"],
+	"light_2d": ["action", "color", "energy", "name", "parent_path", "points", "range"],
+	"light_3d": ["action", "color", "energy", "light_type", "name", "node_path", "parent_path", "range", "shadows", "spot_angle"],
+	"list_signals": ["node_path"],
+	"locale": ["action", "key", "locale"],
+	"manage_group": ["action", "group", "node_path"],
+	"mesh_instance": ["height", "material", "mesh_type", "name", "parent_path", "radius", "size"],
+	"mouse_drag": ["button", "from_x", "from_y", "steps", "to_x", "to_y"],
+	"mouse_move": ["relative_x", "relative_y", "x", "y"],
+	"multimesh": ["action", "count", "index", "mesh_type", "name", "node_path", "parent_path", "transform"],
+	"multiplayer": ["action", "address", "max_clients", "port"],
+	"navigate_path": ["end", "optimize", "start"],
+	"navigation_3d": ["action", "agent_height", "agent_radius", "cell_size", "name", "node_path", "parent_path"],
+	"parallax": ["action", "mirroring", "motion_offset", "motion_scale", "name", "node_path", "parent_path", "scroll_base_offset", "scroll_offset"],
+	"path_2d": ["action", "name", "node_path", "parent_path", "point", "points"],
+	"path_3d": ["action", "name", "node_path", "parent_path", "point", "points"],
+	"pause": ["paused"],
+	"physics_2d": ["action", "collide_with_areas", "collide_with_bodies", "collision_mask", "from", "max_results", "node_path", "point", "position", "radius", "shape_type", "size", "to"],
+	"physics_3d": ["action", "collision_mask", "from", "node_path", "to"],
+	"physics_body": ["angular_damp", "angular_velocity", "bounce", "freeze", "friction", "gravity_scale", "linear_damp", "linear_velocity", "mass", "node_path", "sleeping"],
+	"play_animation": ["action", "animation", "node_path"],
+	"procedural_mesh": ["indices", "name", "normals", "parent_path", "uvs", "vertices"],
+	"process_mode": ["mode", "node_path"],
+	"raycast": ["collision_mask", "from", "to"],
+	"remove_node": ["node_path"],
+	"render_settings": ["action", "fxaa", "msaa_2d", "msaa_3d", "scaling_mode", "scaling_scale", "taa"],
+	"reparent_node": ["keep_global_transform", "new_parent_path", "node_path"],
+	"resource": ["action", "node_path", "path", "property"],
+	"rpc": ["action", "args", "channel", "method", "mode", "node_path", "sync"],
+	"screenshot": ["save_path"],
+	"script": ["action", "node_path", "source"],
+	"scroll": ["amount", "direction", "x", "y"],
+	"serialize_state": ["action", "data", "max_depth", "node_path"],
+	"set_camera": ["fov", "position", "rotation", "zoom"],
+	"set_particles": ["amount", "color", "direction", "emitting", "explosiveness", "gravity", "initial_velocity_max", "initial_velocity_min", "lifetime", "node_path", "one_shot", "process_material", "randomness", "scale_max", "scale_min", "speed_scale", "spread"],
+	"set_property": ["node_path", "property", "type_hint", "value"],
+	"set_shader_param": ["node_path", "param_name", "type_hint", "value"],
+	"shape_2d": ["action", "node_path", "point", "points"],
+	"skeleton_ik": ["action", "node_path", "target"],
+	"sky": ["action", "bottom_color", "ground_color", "sky_type", "sun_energy", "top_color"],
+	"spawn_node": ["name", "parent_path", "properties", "type"],
+	"terrain": ["action", "color", "depth", "height_data", "height_delta", "max_height", "name", "node_path", "parent_path", "radius", "width", "x", "z"],
+	"tilemap": ["action", "cells", "node_path", "source_id", "x", "y"],
+	"time_scale": ["action", "time_scale"],
+	"touch": ["action", "index", "steps", "to_x", "to_y", "x", "y"],
+	"tween_property": ["duration", "ease_type", "final_value", "node_path", "property", "trans_type"],
+	"ui_control": ["action", "anchor_preset", "min_size", "mouse_filter", "node_path", "tooltip"],
+	"ui_item_list": ["action", "index", "node_path", "text"],
+	"ui_menu": ["action", "checked", "id", "index", "node_path", "text"],
+	"ui_popup": ["action", "node_path", "size"],
+	"ui_range": ["action", "color", "max_value", "min_value", "node_path", "step", "value"],
+	"ui_tabs": ["action", "index", "node_path", "title"],
+	"ui_text": ["action", "node_path", "text"],
+	"ui_theme": ["node_path", "overrides"],
+	"ui_tree": ["action", "column", "node_path", "text"],
+	"video": ["action", "autoplay", "loop", "name", "node_path", "parent_path", "position", "video_path", "volume"],
+	"viewport": ["action", "color", "height", "msaa", "name", "node_path", "parent_path", "transparent_bg", "width"],
+	"wait": ["frame_type", "frames", "physics"],
+	"websocket": ["action", "message", "url"],
+	"window": ["action", "borderless", "fullscreen", "height", "position", "title", "vsync", "width"],
+	"world_settings": ["action", "gravity", "physics_fps"],
+}
+# END GENERATED PARAMS
+
 
 func _unknown_action(command: String, action: String) -> void:
 	var allowed: Array = ACTION_SETS.get(command, [])
@@ -491,20 +618,42 @@ func _unknown_action(command: String, action: String) -> void:
 
 
 # --- Screenshot ---
-func _cmd_screenshot() -> void:
+func _cmd_screenshot(params: Dictionary) -> void:
 	# Wait one frame so the viewport is fully rendered
 	await get_tree().process_frame
 	var image: Image = get_viewport().get_texture().get_image()
 	if image == null:
 		_send_response({"error": "Failed to capture screenshot"})
 		return
+
+	# 直接写盘：base64 往返既占传输与上下文，又逼调用方再解码一次落盘。
+	var save_path: String = str(params.get("save_path", ""))
+	if not save_path.is_empty():
+		var err: Error = image.save_png(save_path)
+		if err != OK:
+			_send_response({
+				"error": "Failed to save screenshot to %s (error %d)" % [save_path, err],
+				"hint": "Pass an absolute OS path (e.g. C:/tmp/shot.png) or a user:// path. res:// is read-only while the game runs.",
+				"width": image.get_width(),
+				"height": image.get_height(),
+			})
+			return
+		_send_response({
+			"success": true,
+			"path": save_path,
+			"width": image.get_width(),
+			"height": image.get_height(),
+		})
+		return
+
 	var png_buffer: PackedByteArray = image.save_png_to_buffer()
 	var base64_str: String = Marshalls.raw_to_base64(png_buffer)
 	_send_response({
 		"success": true,
 		"data": base64_str,
 		"width": image.get_width(),
-		"height": image.get_height()
+		"height": image.get_height(),
+		"hint": "Pass save_path next time to have the game write the PNG itself instead of returning base64.",
 	})
 
 
@@ -740,6 +889,53 @@ func _indent_code(code: String) -> String:
 	return indented
 
 
+# --- Property helpers ---
+## 编辑器可见 / 脚本变量的属性名。属性不存在时用它给出可执行的候选，而不是
+## 把 node.get() 的 null 当成「读到了空值」——两者无法从返回值上区分。
+func _visible_property_names(node: Node) -> Array:
+	var names: Array = []
+	for prop in node.get_property_list():
+		var usage: int = int(prop.get("usage", 0))
+		if (usage & PROPERTY_USAGE_EDITOR) == 0 and (usage & PROPERTY_USAGE_SCRIPT_VARIABLE) == 0:
+			continue
+		var prop_name: String = str(prop.get("name", ""))
+		if not prop_name.is_empty() and not names.has(prop_name):
+			names.append(prop_name)
+	return names
+
+
+func _type_name_of(value: Variant) -> String:
+	match typeof(value):
+		TYPE_NIL: return "null"
+		TYPE_BOOL: return "bool"
+		TYPE_INT: return "int"
+		TYPE_FLOAT: return "float"
+		TYPE_STRING: return "string"
+		TYPE_STRING_NAME: return "string_name"
+		TYPE_VECTOR2: return "vector2"
+		TYPE_VECTOR2I: return "vector2i"
+		TYPE_VECTOR3: return "vector3"
+		TYPE_VECTOR3I: return "vector3i"
+		TYPE_COLOR: return "color"
+		TYPE_ARRAY: return "array"
+		TYPE_DICTIONARY: return "dictionary"
+		TYPE_OBJECT: return "object"
+		TYPE_PACKED_STRING_ARRAY: return "packed_string_array"
+		_: return "variant"
+
+
+## 写入前能否安全接受这个值：当前值为 null 时无从判断，放行；int/float 互转
+## 安全；其余必须同类型。不匹配时 node.set() 会静默忽略或写入错值。
+func _type_accepts(current: Variant, next: Variant) -> bool:
+	var a: int = typeof(current)
+	var b: int = typeof(next)
+	if a == TYPE_NIL or a == b:
+		return true
+	if (a == TYPE_INT and b == TYPE_FLOAT) or (a == TYPE_FLOAT and b == TYPE_INT):
+		return true
+	return false
+
+
 # --- Get Property ---
 func _cmd_get_property(params: Dictionary) -> void:
 	var node_path: String = params.get("node_path", "")
@@ -751,6 +947,21 @@ func _cmd_get_property(params: Dictionary) -> void:
 	var node: Node = get_tree().root.get_node_or_null(node_path)
 	if node == null:
 		_send_response({"error": "Node not found: %s" % node_path})
+		return
+
+	var names: Array = _visible_property_names(node)
+	if not names.has(property):
+		var shown: Array = names.slice(0, 24)
+		var hint: String = "Property not found on %s." % node_path
+		if shown.size() > 0:
+			hint += " Available: %s." % ", ".join(PackedStringArray(shown))
+			if names.size() > shown.size():
+				hint += " (%d more; use get_node_info to widen.)" % (names.size() - shown.size())
+		_send_response({
+			"error": "Property not found: %s on %s" % [property, node_path],
+			"hint": hint,
+			"available_properties": shown,
+		})
 		return
 
 	var value: Variant = node.get(property)
@@ -770,13 +981,35 @@ func _cmd_set_property(params: Dictionary) -> void:
 		_send_response({"error": "Node not found: %s" % node_path})
 		return
 
+	var names: Array = _visible_property_names(node)
+	if not names.has(property):
+		var shown: Array = names.slice(0, 24)
+		var hint: String = "Property not found on %s." % node_path
+		if shown.size() > 0:
+			hint += " Available: %s." % ", ".join(PackedStringArray(shown))
+		_send_response({
+			"error": "Property not found: %s on %s" % [property, node_path],
+			"hint": hint,
+			"available_properties": shown,
+		})
+		return
+
 	var raw_value: Variant = params.get("value", null)
 	var type_hint: String = params.get("type_hint", "")
+	var current: Variant = node.get(property)
 	var value: Variant
 	if type_hint.is_empty():
 		value = _json_to_variant_for_property(node, property, raw_value)
 	else:
 		value = _json_to_variant(raw_value, type_hint)
+	if not _type_accepts(current, value):
+		_send_response({
+			"error": "Type mismatch for %s.%s: property is %s, value is %s" % [node_path, property, _type_name_of(current), _type_name_of(value)],
+			"expected": _type_name_of(current),
+			"actual": _type_name_of(value),
+			"hint": "Pass the value in the property's own type, or set type_hint explicitly (int, float, string, bool, vector2, color, ...).",
+		})
+		return
 	node.set(property, value)
 	_send_response({"success": true, "node_path": node_path, "property": property, "value": _variant_to_json(node.get(property))})
 
@@ -950,10 +1183,11 @@ func _cmd_get_instance_info() -> void:
 		"project_abs": ProjectSettings.globalize_path("res://").replace("\\", "/"),
 		"engine": Engine.get_version_info().get("string", ""),
 		# 协议版本：插件据此判断应答的实例是不是旧版 autoload。
-		# 旧实例会应答 get_performance 等老命令，但新命令（await_signal_poll、
-		# manage_group list 等）在它上面完全静默失效——没有这个字段，插件
-		# 就只能"接管成功"却一条新功能都不生效。加新命令时同步 +1。
-		"protocol": 2,
+		# 旧实例会应答 get_performance 等老命令，但新行为（get_property 报错而不是
+		# 返回 null、set_property 类型校验、screenshot save_path、未知参数键的
+		# warnings）在它上面完全静默失效——没有这个字段，插件就只能"接管成功"
+		# 却一条新行为都不生效。加新命令或改现有命令的返回契约时同步 +1。
+		"protocol": 4,
 	})
 
 
@@ -2110,59 +2344,63 @@ func _cmd_environment(params: Dictionary) -> void:
 		_send_response(_get_environment_state(env))
 		return
 
-	# action == "set": create if needed
-	if env == null:
-		env = Environment.new()
-		var we: WorldEnvironment = WorldEnvironment.new()
-		we.environment = env
-		get_tree().root.add_child(we)
-		world_env = we
+	if action == "set":
+		# 创建（缺失时）并应用全部设置；分支显式写出来，生成脚本才能看见
+		# set，否则 spec 只声明 get，调用方按 spec 传 get 就静默无变化。
+		if env == null:
+			env = Environment.new()
+			var we: WorldEnvironment = WorldEnvironment.new()
+			we.environment = env
+			get_tree().root.add_child(we)
 
-	# Apply settings
-	if params.has("background_mode"):
-		env.background_mode = int(params["background_mode"]) as Environment.BGMode
-	if params.has("background_color"):
-		var c: Dictionary = params["background_color"]
-		env.background_color = Color(float(c.get("r", 0)), float(c.get("g", 0)), float(c.get("b", 0)), float(c.get("a", 1)))
-	if params.has("ambient_light_color"):
-		var c: Dictionary = params["ambient_light_color"]
-		env.ambient_light_color = Color(float(c.get("r", 0)), float(c.get("g", 0)), float(c.get("b", 0)), float(c.get("a", 1)))
-	if params.has("ambient_light_energy"):
-		env.ambient_light_energy = float(params["ambient_light_energy"])
-	if params.has("fog_enabled"):
-		env.fog_enabled = bool(params["fog_enabled"])
-	if params.has("fog_density"):
-		env.fog_density = float(params["fog_density"])
-	if params.has("fog_light_color"):
-		var c: Dictionary = params["fog_light_color"]
-		env.fog_light_color = Color(float(c.get("r", 0)), float(c.get("g", 0)), float(c.get("b", 0)), float(c.get("a", 1)))
-	if params.has("glow_enabled"):
-		env.glow_enabled = bool(params["glow_enabled"])
-	if params.has("glow_intensity"):
-		env.glow_intensity = float(params["glow_intensity"])
-	if params.has("glow_bloom"):
-		env.glow_bloom = float(params["glow_bloom"])
-	if params.has("tonemap_mode"):
-		env.tonemap_mode = int(params["tonemap_mode"]) as Environment.ToneMapper
-	if params.has("ssao_enabled"):
-		env.ssao_enabled = bool(params["ssao_enabled"])
-	if params.has("ssao_radius"):
-		env.ssao_radius = float(params["ssao_radius"])
-	if params.has("ssao_intensity"):
-		env.ssao_intensity = float(params["ssao_intensity"])
-	if params.has("ssr_enabled"):
-		env.ssr_enabled = bool(params["ssr_enabled"])
-	if params.has("brightness"):
-		env.adjustment_enabled = true
-		env.adjustment_brightness = float(params["brightness"])
-	if params.has("contrast"):
-		env.adjustment_enabled = true
-		env.adjustment_contrast = float(params["contrast"])
-	if params.has("saturation"):
-		env.adjustment_enabled = true
-		env.adjustment_saturation = float(params["saturation"])
+		# Apply settings
+		if params.has("background_mode"):
+			env.background_mode = int(params["background_mode"]) as Environment.BGMode
+		if params.has("background_color"):
+			var c: Dictionary = params["background_color"]
+			env.background_color = Color(float(c.get("r", 0)), float(c.get("g", 0)), float(c.get("b", 0)), float(c.get("a", 1)))
+		if params.has("ambient_light_color"):
+			var c: Dictionary = params["ambient_light_color"]
+			env.ambient_light_color = Color(float(c.get("r", 0)), float(c.get("g", 0)), float(c.get("b", 0)), float(c.get("a", 1)))
+		if params.has("ambient_light_energy"):
+			env.ambient_light_energy = float(params["ambient_light_energy"])
+		if params.has("fog_enabled"):
+			env.fog_enabled = bool(params["fog_enabled"])
+		if params.has("fog_density"):
+			env.fog_density = float(params["fog_density"])
+		if params.has("fog_light_color"):
+			var c: Dictionary = params["fog_light_color"]
+			env.fog_light_color = Color(float(c.get("r", 0)), float(c.get("g", 0)), float(c.get("b", 0)), float(c.get("a", 1)))
+		if params.has("glow_enabled"):
+			env.glow_enabled = bool(params["glow_enabled"])
+		if params.has("glow_intensity"):
+			env.glow_intensity = float(params["glow_intensity"])
+		if params.has("glow_bloom"):
+			env.glow_bloom = float(params["glow_bloom"])
+		if params.has("tonemap_mode"):
+			env.tonemap_mode = int(params["tonemap_mode"]) as Environment.ToneMapper
+		if params.has("ssao_enabled"):
+			env.ssao_enabled = bool(params["ssao_enabled"])
+		if params.has("ssao_radius"):
+			env.ssao_radius = float(params["ssao_radius"])
+		if params.has("ssao_intensity"):
+			env.ssao_intensity = float(params["ssao_intensity"])
+		if params.has("ssr_enabled"):
+			env.ssr_enabled = bool(params["ssr_enabled"])
+		if params.has("brightness"):
+			env.adjustment_enabled = true
+			env.adjustment_brightness = float(params["brightness"])
+		if params.has("contrast"):
+			env.adjustment_enabled = true
+			env.adjustment_contrast = float(params["contrast"])
+		if params.has("saturation"):
+			env.adjustment_enabled = true
+			env.adjustment_saturation = float(params["saturation"])
 
-	_send_response(_get_environment_state(env))
+		_send_response(_get_environment_state(env))
+		return
+
+	_unknown_action("environment", action)
 
 
 func _get_environment_state(env: Environment) -> Dictionary:

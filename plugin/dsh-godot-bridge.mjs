@@ -10,8 +10,12 @@
  *     name: godot-bridge
  *
  * 结构：本文件只做组装——创建 runtime、聚合四组工具、注册。
- *   lib/    能力层（进程 / 端口 / TCP 桥 / 无头操作 / 项目文件 / 配置）
+ *   lib/    能力层（进程 / 端口 / TCP 桥 / 无头操作 / 项目文件 / 配置 / 激活）
  *   tools/  工具定义（按域分组）
+ *
+ * 激活：约束与工具可见性都交给 lib/activation.mjs。宿主有 `skills` 服务时，
+ *   「怎么驱动 Godot」的约束按需加载，17 个工具也只在 skill 加载后才进入
+ *   模型 schema；没有该服务时退回常驻提示词 + 工具始终可见。
  *
  * 配置：godotPath —— Godot 可执行文件完整路径，可选、面向用户。Godot 是便携
  *   exe，可能位于任意位置，因此插件作者不预设该路径。字段为 volatile，由 DSH
@@ -21,7 +25,10 @@
 
 import Schema from '@deepseek-ai/schemastery'
 import { fileURLToPath } from 'node:url'
+import { createActivation } from './lib/activation.mjs'
+import { SKILL } from './lib/constants.mjs'
 import { createRuntime } from './lib/runtime.mjs'
+import { bundledSkills } from './lib/skills.mjs'
 import { makeDefineTool } from './lib/tool-wrapper.mjs'
 import { createEngineTools } from './tools/engine.mjs'
 import { createHeadlessTools } from './tools/headless.mjs'
@@ -67,12 +74,30 @@ export function apply(ctx, config) {
     ...createProjectTools(defineTool, rt),
   ]
 
+  // 激活控制：约束（skill）与工具可见性共享同一份状态，因此两件事都在
+  // lib/activation.mjs 里决定。这里只把工具名交过去——resume/fork 后靠请求
+  // 头里的 godot_* 声明恢复激活状态时需要它们。
+  //
+  // 随包技能有两个（见 lib/skills.mjs）：`godot-bridge` 是工具契约，加载它
+  // 才能安全使用工具；`godot-4-development` 是合入的上游知识包（MIT）。加载
+  // 任一都会放行工具，但只有前者的加载失败会解除门禁。
+  const bundled = bundledSkills()
+  const activation = createActivation(ctx, {
+    skills: bundled,
+    primarySkill: SKILL.name,
+    dropResidentSections: rt.dropResidentSections,
+    restoreResidentSections: rt.restoreResidentSections,
+    toolNames: defs.map(function (def) { return def.name }),
+  })
 
   for (let i = 0; i < defs.length; i++) {
     const def = defs[i]
     ctx.effect(function () {
       try {
-        return tools.register(def)
+        // `when` 是单步激活条件：skill 加载成功前，这 17 个工具不进入模型
+        // 的 schema，无关任务也就不必为整套参数定义付费。门禁未生效时
+        // （宿主没有 skills 服务）它恒为 true，行为与旧版一致。
+        return tools.register(def, { when: activation.when })
       } catch (e) {
         // One tool failing to register must not take the whole plugin down.
         try { ctx.logger.warn('[dsh-godot-bridge] tool registration failed for ' + def.name + ': ' + String((e && e.message) || e)) } catch (e2) {}
