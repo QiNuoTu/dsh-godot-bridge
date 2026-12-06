@@ -37,6 +37,66 @@ function isTransportTimeout(resp) {
 }
 
 /**
+ * 从捕获的 stdout/stderr 里取最后一条 Godot 的 Parse Error。
+ *
+ * Godot 的原始输出形如：
+ *   SCRIPT ERROR: Parse Error: Mixed use of tabs and spaces for indentation.
+ *      at: GDScript::reload (gdscript://-9223372010145446447.gd:10)
+ * 第二行带包装后源码的行号，正是调用方最需要的那条信息，所以一起抓。
+ */
+function lastParseError(text) {
+  if (!text) return null
+  const lines = String(text).split(/\r?\n/)
+  let found = null
+  for (let i = 0; i < lines.length; i++) {
+    if (lines[i].indexOf('Parse Error:') < 0) continue
+    found = lines[i].replace(/^.*?Parse Error:/, 'Parse Error:').trim()
+    const next = lines[i + 1]
+    if (next && /^\s+at:/.test(next)) {
+      found += ' @ ' + next.trim().replace(/^at:\s*/, '')
+    }
+  }
+  return found ? found.slice(0, 300) : null
+}
+
+/**
+ * 等 stderr 追上。reload() 失败是同步打印的，但进程 stderr 经管道到这里的
+ * 收集器有细微延迟，所以带短暂重试；拿不到就返回 null，回执里那些通用
+ * 排查项仍然有效。
+ */
+async function readParseError(rt) {
+  if (typeof rt.peekDebugOutput !== 'function') return null
+  for (let attempt = 0; attempt < 4; attempt++) {
+    let text = ''
+    try {
+      text = rt.peekDebugOutput() || ''
+    } catch (e) {
+      return null
+    }
+    const line = lastParseError(text)
+    if (line) return line
+    if (attempt < 3) await rt.sleep(60)
+  }
+  return null
+}
+
+/**
+ * 把 "gdscript://xxx.gd:10" 里的包装行号换算成用户片段的行号。
+ * 返回 null 表示这条 parse 错误没有行号可换算。
+ */
+function userLineFromParseError(parseError, userCodeStartLine) {
+  if (!parseError) return null
+  const match = parseError.match(/\.gd:(\d+)/)
+  if (!match) return null
+  const wrapped = Number(match[1])
+  const start = Number(userCodeStartLine)
+  if (!Number.isFinite(wrapped) || !Number.isFinite(start) || start <= 0) return null
+  const userLine = wrapped - start + 1
+  if (!Number.isFinite(userLine) || userLine < 1) return null
+  return userLine
+}
+
+/**
  * @param {Function} defineTool 由 makeDefineTool(rt) 生成
  * @param {object}   rt         createRuntime() 的能力集合
  * @returns {Array}  官方工具定义数组
@@ -81,6 +141,21 @@ export function createInteractionTools(defineTool, rt) {
           const trapped = rt.debuggerTrapResult(command)
           if (trapped !== null) return trapped
           return evalTimeoutResult(command, timeoutMs)
+        }
+
+        // eval 编译失败：源码、行号都在 autoload 那侧拿不到——引擎把真正的
+        // "Parse Error: ..." 打到游戏进程的 stderr。插件这侧捕获得到，于是
+        // 顺手抓最后一条拼进回执，省掉「再调一次 godot_get_debug_output」。
+        if (command === 'eval' && resp && Number(resp.error_code) > 0) {
+          const parseError = await readParseError(rt)
+          if (parseError) {
+            resp.parse_error = parseError
+            const userLine = userLineFromParseError(parseError, resp.user_code_start_line)
+            if (userLine !== null) resp.error_line_in_your_code = userLine
+            resp.hint = 'Godot said: ' + parseError
+              + (userLine !== null ? ' (line ' + userLine + ' of your snippet)' : '')
+              + '.  ' + (resp.hint || '')
+          }
         }
         if (command === 'eval' && resp && resp.diagnosis === 'debugger-trap') {
           resp.next = 'eval is disabled on an instance started with debug:true; use godot_run_headless --script, or restart without debug:true.'

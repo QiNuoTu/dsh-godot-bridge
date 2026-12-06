@@ -10,16 +10,17 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { createInteractionTools } from '../../plugin/tools/interaction.mjs'
 
-function harness(reply) {
+function harness(reply, debugText) {
   const calls = []
   const rt = {
     async runGameCommand(command, params, timeoutMs) {
       calls.push({ command, params, timeoutMs })
-      if (reply !== undefined) return reply
+      if (reply !== undefined) return { ...reply }
       return { success: true, command, params }
     },
     sleep() { return Promise.resolve() },
     debuggerTrapResult() { return null },
+    peekDebugOutput() { return debugText || '' },
   }
   const tools = createInteractionTools((o) => o, rt)
   return { tools, calls, find: (name) => tools.find((t) => t.name === name) }
@@ -100,7 +101,71 @@ test('工具层超时为游戏侧超时留出回包余量', async () => {
   assert.equal(calls[0].timeoutMs, 23000, '应为 20s 游戏侧超时 + 3s 回包余量')
 })
 
-// ── 命令索引的批量查询 ──────────────────────────────────────────────────────
+// ── eval 编译失败：把引擎的 Parse Error 抓进回执 ───────────────────────────
+// autoload 拿不到 reload() 的返回值，真正的 parse 消息只在游戏进程 stderr。
+// 插件这侧捕获得到，于是不必再让调用方去 godot_get_debug_output 跑一趟。
+
+const COMPILE_FAIL = {
+  error: 'Failed to compile GDScript (error 43)',
+  error_code: 43,
+  user_code_start_line: 9,
+  source_code: '...',
+  hint: 'Godot does not expose the parse message, so check these in order: (1) ...',
+}
+
+const GODOT_STDERR = [
+  'McpInteractionServer: Client connected',
+  'SCRIPT ERROR: Parse Error: Mixed use of tabs and spaces for indentation.',
+  '   at: GDScript::reload (gdscript://-9223372010145446447.gd:10)',
+  '',
+].join('\n')
+
+test('eval 编译失败时把 Godot 的 Parse Error 与行号拼进回执', async () => {
+  const { find } = harness(COMPILE_FAIL, GODOT_STDERR)
+  const res = await find('godot_command').execute(
+    { command: 'eval', params: { code: 'if true:\n    return 1' } },
+    { signal: undefined },
+  )
+
+  assert.match(res.parse_error, /Mixed use of tabs and spaces/)
+  assert.equal(res.error_line_in_your_code, 2, '包装行 10 − 起始行 9 + 1 = 用户第 2 行（第 9 行才是第 1 行）')
+  assert.match(res.hint, /^Godot said: /, 'hint 必须把引擎原话放在最前面')
+  assert.match(res.hint, /line 2 of your snippet/)
+})
+
+test('拿不到 stderr 时保持原样，不乱加字段', async () => {
+  const { find } = harness(COMPILE_FAIL, '')
+  const res = await find('godot_command').execute({ command: 'eval', params: { code: 'x' } }, { signal: undefined })
+  assert.equal(res.parse_error, undefined)
+  assert.equal(res.error_line_in_your_code, undefined)
+  assert.match(res.hint, /check these in order/, '原有排查清单仍在')
+})
+
+test('parse 错误没有 at 行时只回消息，不编造行号', async () => {
+  const { find } = harness(COMPILE_FAIL, 'SCRIPT ERROR: Parse Error: Unexpected token "=".')
+  const res = await find('godot_command').execute({ command: 'eval', params: { code: 'x' } }, { signal: undefined })
+  assert.match(res.parse_error, /Unexpected token/)
+  assert.equal(res.error_line_in_your_code, undefined)
+})
+
+test('齐聚多条 Parse Error 时取最后一条', async () => {
+  const multi = [
+    'Parse Error: first problem.',
+    '   at: GDScript::reload (gdscript://a.gd:10)',
+    'Parse Error: second problem.',
+    '   at: GDScript::reload (gdscript://a.gd:11)',
+  ].join('\n')
+  const { find } = harness(COMPILE_FAIL, multi)
+  const res = await find('godot_command').execute({ command: 'eval', params: { code: 'x' } }, { signal: undefined })
+  assert.match(res.parse_error, /second problem/)
+  assert.equal(res.error_line_in_your_code, 3, '11 − 9 + 1')
+})
+
+test('非 eval 命令不会去翻调试输出', async () => {
+  const { find } = harness({ success: true }, GODOT_STDERR)
+  const res = await find('godot_command').execute({ command: 'get_property', params: {} }, { signal: undefined })
+  assert.equal(res.parse_error, undefined)
+})
 // 一轮里查七八个命令就七八个来回，实际会逼调用方去读源码。commands 数组
 // 让一次调用取回多条。
 

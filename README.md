@@ -2,7 +2,7 @@
 
 # dsh-godot-bridge
 
-[![version](https://img.shields.io/badge/version-0.1.13-58a6ff?style=flat-square)](https://github.com/QiNuoTu/dsh-godot-bridge/releases)
+[![version](https://img.shields.io/badge/version-0.1.14-58a6ff?style=flat-square)](https://github.com/QiNuoTu/dsh-godot-bridge/releases)
 [![DSH](https://img.shields.io/badge/DSH-0.2.2%20~%200.3.0-1f6feb?style=flat-square)](https://github.com/deepseek-ai/deepseek-harness)
 [![Godot](https://img.shields.io/badge/Godot-4.x-478cbf?style=flat-square&logo=godotengine&logoColor=white)](https://godotengine.org)
 [![license](https://img.shields.io/badge/license-MIT-3fb950?style=flat-square)](LICENSE)
@@ -137,7 +137,7 @@ dsh plugin --profile web add github:QiNuoTu/dsh-godot-bridge
 | `http_request` 完全没响应仍报成功 | `status_code 0` → `success:false`，并给出 `request_result` 原因 |
 | `websocket connect` 握手失败仍报成功 | 等到 `OPEN` 才算成功，回执带 `connected` / `state` |
 | 业务超时被误报成 `bridge timeout / unresponsive` | 只有桥自身无回应才走通用诊断；HTTP 无响应等业务超时原样透传 |
-| `eval` 编译失败只回一个 error 43 | 回传包装后的源码、用户代码起始行，并按可能性给出缩进/作用域/括号三项排查 |
+| `eval` 编译失败只回一个 error 43 | 插件侧抓取引擎 stderr 的 `Parse Error:` 与行号，换算成你片段的行号；同时回传包装后的源码，附缩进/作用域/括号排查项 |
 | `key_press` 的 `key` 一帧就松开，回执不说 | 回执注明 one-frame tap，并指向 `action` + `pressed` 的按住写法 |
 | `godot_command_spec` 一次只能查一条命令 | 新增 `commands` 数组，一次最多 12 条 |
 

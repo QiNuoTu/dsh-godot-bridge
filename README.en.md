@@ -2,7 +2,7 @@
 
 # dsh-godot-bridge
 
-[![version](https://img.shields.io/badge/version-0.1.13-58a6ff?style=flat-square)](https://github.com/QiNuoTu/dsh-godot-bridge/releases)
+[![version](https://img.shields.io/badge/version-0.1.14-58a6ff?style=flat-square)](https://github.com/QiNuoTu/dsh-godot-bridge/releases)
 [![DSH](https://img.shields.io/badge/DSH-0.2.2%20~%200.3.0-1f6feb?style=flat-square)](https://github.com/deepseek-ai/deepseek-harness)
 [![Godot](https://img.shields.io/badge/Godot-4.x-478cbf?style=flat-square&logo=godotengine&logoColor=white)](https://godotengine.org)
 [![license](https://img.shields.io/badge/license-MIT-3fb950?style=flat-square)](LICENSE)
@@ -137,7 +137,7 @@ One cross-process detail: a headless instance prints `McpInteractionServer: Stop
 | `http_request` reported success with no response at all | `status_code 0` → `success:false`, with a `request_result` reason |
 | `websocket connect` reported success when the handshake failed | Only `OPEN` counts; response carries `connected` / `state` |
 | Business timeouts were mislabelled `bridge timeout / unresponsive` | Only real transport silence gets the generic diagnosis; `http_request` and friends pass their own timeout result through |
-| `eval` compile failure returned just an error 43 | Returns the wrapped source, the user code's start line, and an ordered checklist (indentation / scope / brackets) |
+| `eval` compile failure returned just an error 43 | The plugin now scrapes Godot's `Parse Error:` and line number from the process stderr and maps it to your snippet's line, alongside the wrapped source and an ordered checklist |
 | `key_press` with `key` released after one frame without saying so | The response states it is a one-frame tap and points at `action` + `pressed` for held keys |
 | `godot_command_spec` looked up one command per round trip | New `commands` array resolves up to 12 in one call |
 

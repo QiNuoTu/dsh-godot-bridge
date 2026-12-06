@@ -939,6 +939,32 @@ export function createRuntime(ctx, config, opts) {
     }
   })
 
+  /**
+   * 只读不消费地看一眼当前已捕获的 stdout/stderr。
+   *
+   * 给 eval 这类命令在失败时抓具体错误用：引擎把 parse 消息打到 stderr，
+   * autoload 拿不到 reload() 的返回值，只有插件这侧看得到。**不推进
+   * outOffset/errOffset**，所以 godot_get_debug_output 之后仍会返回同样
+   * 的增量，调用方两边的信息都不丢。
+   */
+  function peekDebugOutput() {
+    if (!godot || godot.external || !godot.handle) return ''
+    const collected = godot.handle.collected
+    if (!collected) return ''
+    let text = ''
+    if (collected.stdout) {
+      try {
+        text += (collected.stdout.readFrom(godot.outOffset) || {}).text || ''
+      } catch (e) {}
+    }
+    if (collected.stderr) {
+      try {
+        text += (collected.stderr.readFrom(godot.errOffset) || {}).text || ''
+      } catch (e) {}
+    }
+    return text
+  }
+
   return {
     // 进程与实例
     launchProject,
@@ -948,6 +974,7 @@ export function createRuntime(ctx, config, opts) {
     ensureGameService,
     // 通信
     runGameCommand,
+    peekDebugOutput,
     // 轮询用的短睡眠（await_signal 的注册-轮询封装需要它）
     sleep: function (ms) { return ctx.timeout(Math.max(0, Number(ms) || 0)) },
     // 无头 / 静态
