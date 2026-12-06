@@ -180,6 +180,21 @@ for (const s of plain) {
 }
 md.push('')
 
+const notedEntries = schema
+  .map((s) => ({ name: s.command, notes: notesFor(src, s.command) }))
+  .filter((e) => e.notes.length > 0)
+  .sort((a, b) => (a.name < b.name ? -1 : 1))
+if (notedEntries.length > 0) {
+  md.push('## 语义约定')
+  md.push('')
+  md.push('键名看不出来、但会决定成败的约定。摘自各命令函数上方的 `## @note`，与 `godot_command_spec` 返回的 `notes` 同源：')
+  md.push('')
+  for (const entry of notedEntries) {
+    for (const note of entry.notes) md.push('- `' + entry.name + '` — ' + note)
+  }
+  md.push('')
+}
+
 const withEnums = schema.filter((s) => s.enums.length > 0)
 if (withEnums.length > 0) {
   md.push('## 枚举值')
@@ -215,10 +230,39 @@ fs.writeFileSync(OUT, md.join('\n'), 'utf8')
 // JSON 是给模型查单条的——整表 14 KB，一次读进去不划算，所以只读这个文件
 // 的对应切片。它随包发布（在 plugin/ 下），生成物不进 .gitignore。
 const spec = { generator: 'scripts/gen-command-params.mjs', commands: {}, enums: {} }
+/**
+ * 函数上方紧邻的 `## @note ...` 行。
+ *
+ * 有些约定只存在于实现里，键名提取抓不到——例如 key_press 的 `key` 一帧就
+ * 自动松开、eval 会把片段包进 `func _run():`。这些恰恰是调用方最容易踩的
+ * 坑，所以在命令函数上方写 `## @note`，生成器把它带进索引，让 spec 自己
+ * 说明语义，而不是逼调用方去读源码。
+ */
+function notesFor(source, command) {
+  const at = source.indexOf('func _cmd_' + command + '(')
+  if (at < 0) return []
+  const lines = source.slice(0, at).split('\n')
+  const collected = []
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const line = lines[i].trim()
+    if (line === '') {
+      if (collected.length === 0) continue
+      break
+    }
+    if (!line.startsWith('##')) break
+    collected.unshift(line)
+  }
+  return collected
+    .filter((line) => /^##\s*@note\s+/.test(line))
+    .map((line) => line.replace(/^##\s*@note\s+/, '').trim())
+}
+
 for (const s of schema) {
   const actions = {}
   for (const a of s.actions) actions[a.name] = a.keys
   spec.commands[s.command] = { actions, keys: s.topKeys }
+  const notes = notesFor(src, s.command)
+  if (notes.length > 0) spec.commands[s.command].notes = notes
   if (s.enums.length > 0) {
     const enums = {}
     for (const e of s.enums) enums[e.name] = e.values

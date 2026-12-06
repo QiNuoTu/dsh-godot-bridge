@@ -125,7 +125,9 @@ test('eval 编译失败要回传源码与起始行，而不是只给一个错误
   const body = GD.slice(GD.indexOf('func _cmd_eval'), GD.indexOf('func _indent_code'))
   assert.match(body, /"source_code": script_source/, '要把包装后的源码回传，调用方才能自己数行')
   assert.match(body, /user_code_start_line/, '要说明用户代码从第几行开始')
-  assert.match(body, /Godot does not expose the parse message/, '如实说明拿不到 parse 消息')
+  // hint 必须中性：拼上 "Godot said: <原话>" 之后不能再说一句「拿不到消息」自我否定。
+  assert.match(body, /Check these in order/, '排查清单保留')
+  assert.doesNotMatch(body, /does not expose the parse message/, '引用了原话就别再说拿不到原话')
   assert.match(body, /_mixed_indent/, '要检测空格缩进（最常见原因）')
   assert.match(body, /unbalanced brackets/, '要有括号/引号排查项')
   // 运行时 null 必须指路到 debug output，否则调用方以为代码没执行

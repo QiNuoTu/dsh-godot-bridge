@@ -14,6 +14,7 @@
 
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import { lookupCommand, listCommands, specAvailable } from '../../plugin/lib/command-spec.mjs'
 
 const size = (value) => JSON.stringify(value).length
@@ -84,4 +85,41 @@ test('切片与全表是同一份事实', () => {
       }
     }
   }
+})
+
+// ── 语义约定（## @note） ────────────────────────────────────────────────────
+// 有些约定只在实现里：key_press 的 key 一帧松开、eval 把片段包进 func _run()。
+// 键名提取抓不到它们，于是让生成器从函数上方的 `## @note` 带出来——spec 自己
+// 说明语义，调用方不必读源码。
+
+test('关键命令的语义约定进了索引', () => {
+  const expected = {
+    key_press: /one frame/,
+    eval: /_run\(\)/,
+    screenshot: /save_path/,
+    environment: /action is required/,
+    http_request: /status_code 0/,
+    websocket: /OPEN/,
+    navigation_3d: /polygon_count/,
+    await_signal: /await_signal_poll/,
+  }
+  for (const [name, pattern] of Object.entries(expected)) {
+    const entry = lookupCommand(name)
+    assert.ok(Array.isArray(entry.notes) && entry.notes.length > 0, name + ' 缺少 notes')
+    assert.match(entry.notes[0], pattern, name + ' 的 notes 内容不对: ' + entry.notes[0])
+  }
+})
+
+test('notes 在两条查询路径上都返回', () => {
+  assert.ok(lookupCommand('environment').notes, '命令级查询要带 notes')
+  assert.ok(lookupCommand('environment', 'set').notes, '分支级查询也要带')
+  assert.ok(lookupCommand('environment', 'nope').notes, '未知 action 的报错里同样有用')
+})
+
+test('源码里的 @note 与索引同源，加注释必须重新生成', () => {
+  const gd = readFileSync(new URL('../../plugin/mcp_interaction_server.gd', import.meta.url), 'utf8')
+  const inSource = [...gd.matchAll(/^## @note (.+)$/gm)].length
+  const spec = JSON.parse(readFileSync(new URL('../../plugin/command-spec.json', import.meta.url), 'utf8'))
+  const inSpec = Object.values(spec.commands).reduce((n, c) => n + (Array.isArray(c.notes) ? c.notes.length : 0), 0)
+  assert.equal(inSpec, inSource, '源码 ' + inSource + ' 条 @note，索引 ' + inSpec + ' 条；改了注释要跑 npm run docs:params')
 })

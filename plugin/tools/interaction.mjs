@@ -154,7 +154,10 @@ export function createInteractionTools(defineTool, rt) {
             if (userLine !== null) resp.error_line_in_your_code = userLine
             resp.hint = 'Godot said: ' + parseError
               + (userLine !== null ? ' (line ' + userLine + ' of your snippet)' : '')
-              + '.  ' + (resp.hint || '')
+              + '. ' + (resp.hint || '')
+          } else if (resp.hint) {
+            // 拿不到就明说，别让 hint 读起来像引用了上文却没有上文。
+            resp.hint = 'Godot printed no parse message for this failure. ' + resp.hint
           }
         }
         if (command === 'eval' && resp && resp.diagnosis === 'debugger-trap') {

@@ -618,6 +618,7 @@ func _unknown_action(command: String, action: String) -> void:
 
 
 # --- Screenshot ---
+## @note Pass save_path to have the game write the PNG and return its path; without it the PNG comes back as base64 in data.
 func _cmd_screenshot(params: Dictionary) -> void:
 	# Wait one frame so the viewport is fully rendered
 	await get_tree().process_frame
@@ -687,6 +688,7 @@ func _cmd_click(params: Dictionary) -> void:
 
 
 # --- Key Press ---
+## @note key taps the key for one frame and auto-releases it. To hold a key (walking, sprinting), use action + pressed instead of key.
 func _cmd_key_press(params: Dictionary) -> void:
 	var action: String = params.get("action", "")
 	var key: String = params.get("key", "")
@@ -842,6 +844,7 @@ func _string_to_keycode(key_str: String) -> int:
 
 
 # --- Eval: Execute arbitrary GDScript at runtime ---
+## @note Code is wrapped in `func _run():` — write `return <expr>` to get a value; a bare expression only yields null. Runtime errors do not raise into eval; their backtrace appears in godot_get_debug_output.
 func _cmd_eval(params: Dictionary) -> void:
 	if _local_debugger:
 		_send_response({"error": EVAL_DEBUGGER_REFUSAL, "diagnosis": "debugger-trap", "next": "run the code with godot_run_headless --script, or restart the instance without debug:true"})
@@ -876,7 +879,7 @@ func _run():
 			causes.append("mixed indentation: your snippet uses both tabs and spaces — use tabs only")
 		causes.append("an identifier that exists in your scene is NOT in scope — eval runs in a detached Node, so use get_tree().root.get_node(\"/root/X\") instead of a bare name or $Path")
 		causes.append("unbalanced brackets or quotes in the snippet")
-		var hint: String = "Godot does not expose the parse message, so check these in order: "
+		var hint: String = "Check these in order: "
 		for i in causes.size():
 			if i > 0:
 				hint += "; "
@@ -2360,6 +2363,7 @@ func _cmd_add_collision(params: Dictionary) -> void:
 
 
 # --- Environment / Post-Processing ---
+## @note action is required: get (read-only) or set (writes). Parameter keys are only applied under action=set; sending them with get returns the unchanged state.
 func _cmd_environment(params: Dictionary) -> void:
 	# 同上：缺 action 时不再默认 set（会凭空造出 WorldEnvironment 节点）。
 	var action: String = params.get("action", "")
@@ -3258,6 +3262,7 @@ func _clear_debug_draw() -> void:
 # Batch 1: Networking + Input + System + Signals + Script
 # ==========================================================================
 
+## @note status_code 0 means no response arrived (refused, DNS failure, timeout) and success is false; HTTP 4xx/5xx still return a positive status_code and success true.
 func _cmd_http_request(params: Dictionary) -> void:
 	var url: String = params.get("url", "")
 	if url.is_empty():
@@ -3328,6 +3333,7 @@ func _http_result_name(code: int) -> String:
 
 var _websocket: WebSocketPeer = null
 
+## @note connect succeeds only once the handshake reaches OPEN; on failure it returns connected:false plus the state.
 func _cmd_websocket(params: Dictionary) -> void:
 	var action: String = params.get("action", "")
 	match action:
@@ -3596,6 +3602,7 @@ func _cmd_list_signals(params: Dictionary) -> void:
 	_send_response({"success": true, "node_path": node_path, "signals": signals})
 
 
+## @note Two-step: this call registers a listener and returns {pending, token}; send whatever triggers the signal, then poll with await_signal_poll. It does not block.
 func _cmd_await_signal(params: Dictionary) -> void:
 	var node_path: String = params.get("node_path", "")
 	var signal_name: String = params.get("signal_name", "")
@@ -4267,6 +4274,7 @@ func _mark_nav_bake_done() -> void:
 	_nav_bake_done = true
 
 
+## @note bake reports polygon_count and vertex_count; success is false when it produced an empty mesh (the region had no geometry to bake from).
 func _cmd_navigation_3d(params: Dictionary) -> void:
 	var action: String = params.get("action", "create")
 	match action:

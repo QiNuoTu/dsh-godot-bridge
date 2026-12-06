@@ -2,7 +2,7 @@
 
 # dsh-godot-bridge
 
-[![version](https://img.shields.io/badge/version-0.1.14-58a6ff?style=flat-square)](https://github.com/QiNuoTu/dsh-godot-bridge/releases)
+[![version](https://img.shields.io/badge/version-0.1.15-58a6ff?style=flat-square)](https://github.com/QiNuoTu/dsh-godot-bridge/releases)
 [![DSH](https://img.shields.io/badge/DSH-0.2.2%20~%200.3.0-1f6feb?style=flat-square)](https://github.com/deepseek-ai/deepseek-harness)
 [![Godot](https://img.shields.io/badge/Godot-4.x-478cbf?style=flat-square&logo=godotengine&logoColor=white)](https://godotengine.org)
 [![license](https://img.shields.io/badge/license-MIT-3fb950?style=flat-square)](LICENSE)
@@ -140,6 +140,7 @@ One cross-process detail: a headless instance prints `McpInteractionServer: Stop
 | `eval` compile failure returned just an error 43 | The plugin now scrapes Godot's `Parse Error:` and line number from the process stderr and maps it to your snippet's line, alongside the wrapped source and an ordered checklist |
 | `key_press` with `key` released after one frame without saying so | The response states it is a one-frame tap and points at `action` + `pressed` for held keys |
 | `godot_command_spec` looked up one command per round trip | New `commands` array resolves up to 12 in one call |
+| The spec had keys but no semantics | `## @note` above a command function now ships with the index: `godot_command_spec` returns `notes`, and `parameters.md` gains a "semantic notes" section |
 
 The first six are "documented contract vs actual behavior"; the next three are the same root cause on the I/O side — **failure folded into success**. The last one is the reverse: **a success receipt folded into a failure** — the server had already answered with `status_code 0` and a reason, but the client matched the word "timeout" in the error text and overwrote it with a "bridge is stuck" diagnosis, dropping `request_result` and `hint`.
 

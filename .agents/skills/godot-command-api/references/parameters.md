@@ -504,6 +504,19 @@
 | `3d_effects` | `parent_path` · `effect_type` · `size` · `name` |
 | `gi` | `parent_path` · `gi_type` · `size` · `name` |
 
+## 语义约定
+
+键名看不出来、但会决定成败的约定。摘自各命令函数上方的 `## @note`，与 `godot_command_spec` 返回的 `notes` 同源：
+
+- `await_signal` — Two-step: this call registers a listener and returns {pending, token}; send whatever triggers the signal, then poll with await_signal_poll. It does not block.
+- `environment` — action is required: get (read-only) or set (writes). Parameter keys are only applied under action=set; sending them with get returns the unchanged state.
+- `eval` — Code is wrapped in `func _run():` — write `return <expr>` to get a value; a bare expression only yields null. Runtime errors do not raise into eval; their backtrace appears in godot_get_debug_output.
+- `http_request` — status_code 0 means no response arrived (refused, DNS failure, timeout) and success is false; HTTP 4xx/5xx still return a positive status_code and success true.
+- `key_press` — key taps the key for one frame and auto-releases it. To hold a key (walking, sprinting), use action + pressed instead of key.
+- `navigation_3d` — bake reports polygon_count and vertex_count; success is false when it produced an empty mesh (the region had no geometry to bake from).
+- `screenshot` — Pass save_path to have the game write the PNG and return its path; without it the PNG comes back as base64 in data.
+- `websocket` — connect succeeds only once the handshake reaches OPEN; on failure it returns connected:false plus the state.
+
 ## 枚举值
 
 这些参数只接受下列值，拼错会得到 `Unknown ... type` 之类的报错：

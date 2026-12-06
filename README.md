@@ -2,7 +2,7 @@
 
 # dsh-godot-bridge
 
-[![version](https://img.shields.io/badge/version-0.1.14-58a6ff?style=flat-square)](https://github.com/QiNuoTu/dsh-godot-bridge/releases)
+[![version](https://img.shields.io/badge/version-0.1.15-58a6ff?style=flat-square)](https://github.com/QiNuoTu/dsh-godot-bridge/releases)
 [![DSH](https://img.shields.io/badge/DSH-0.2.2%20~%200.3.0-1f6feb?style=flat-square)](https://github.com/deepseek-ai/deepseek-harness)
 [![Godot](https://img.shields.io/badge/Godot-4.x-478cbf?style=flat-square&logo=godotengine&logoColor=white)](https://godotengine.org)
 [![license](https://img.shields.io/badge/license-MIT-3fb950?style=flat-square)](LICENSE)
@@ -140,6 +140,7 @@ dsh plugin --profile web add github:QiNuoTu/dsh-godot-bridge
 | `eval` 编译失败只回一个 error 43 | 插件侧抓取引擎 stderr 的 `Parse Error:` 与行号，换算成你片段的行号；同时回传包装后的源码，附缩进/作用域/括号排查项 |
 | `key_press` 的 `key` 一帧就松开，回执不说 | 回执注明 one-frame tap，并指向 `action` + `pressed` 的按住写法 |
 | `godot_command_spec` 一次只能查一条命令 | 新增 `commands` 数组，一次最多 12 条 |
+| spec 只有键名，语义约定看不到 | 命令函数上方的 `## @note` 随索引发布：`godot_command_spec` 返回 `notes`，`parameters.md` 多一节「语义约定」 |
 
 前六条是"参数与文档不一致"，后三条是同一个病根的 I/O 版本：**失败被折叠进成功**。最后一条相反——**成功回包被折叠成失败**：服务端已经明确回了 `status_code 0` 和原因，客户端却按错误文本里的 "timeout" 把它当成桥卡死，把 `request_result` / `hint` 全丢了。
 

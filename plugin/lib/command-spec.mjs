@@ -133,6 +133,7 @@ export function lookupCommand(command, action) {
       actions: actions.length > 0 ? actions : null,
       keys: entry.keys,
       ...(Object.keys(enums).length > 0 ? { enums: enums } : {}),
+      ...(entry.notes ? { notes: entry.notes } : {}),
       ...(actions.length > 0 ? { hint: 'This command dispatches on `action`; pass action=<name> for that branch\'s keys.' } : {}),
     }
   }
@@ -150,6 +151,7 @@ export function lookupCommand(command, action) {
       command: key,
       error: 'unknown action "' + action + '" for command "' + key + '"',
       actions: actions,
+      ...(entry.notes ? { notes: entry.notes } : {}),
     }
   }
 
@@ -158,5 +160,6 @@ export function lookupCommand(command, action) {
     action: wanted,
     keys: entry.actions[wanted],
     ...(Object.keys(enums).length > 0 ? { enums: enums } : {}),
+    ...(entry.notes ? { notes: entry.notes } : {}),
   }
 }
