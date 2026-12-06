@@ -128,8 +128,10 @@ test('eval 编译失败时把 Godot 的 Parse Error 与行号拼进回执', asyn
   )
 
   assert.match(res.parse_error, /Mixed use of tabs and spaces/)
+  assert.doesNotMatch(res.parse_error, /gdscript:\/\//, '临时虚拟路径是噪音，不该外泄')
+  assert.doesNotMatch(res.hint, /gdscript:\/\//, 'hint 里也不带路径')
   assert.equal(res.error_line_in_your_code, 2, '包装行 10 − 起始行 9 + 1 = 用户第 2 行（第 9 行才是第 1 行）')
-  assert.match(res.hint, /^Godot said: /, 'hint 必须把引擎原话放在最前面')
+  assert.match(res.hint, /^Godot said: Parse Error: /, 'hint 必须把引擎原话放在最前面')
   assert.match(res.hint, /line 2 of your snippet/)
 })
 

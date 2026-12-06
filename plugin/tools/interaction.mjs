@@ -42,7 +42,10 @@ function isTransportTimeout(resp) {
  * Godot 的原始输出形如：
  *   SCRIPT ERROR: Parse Error: Mixed use of tabs and spaces for indentation.
  *      at: GDScript::reload (gdscript://-9223372010145446447.gd:10)
- * 第二行带包装后源码的行号，正是调用方最需要的那条信息，所以一起抓。
+ * 第二行里的行号有用（能换算成用户片段的行号），但那个 `gdscript://-9223...`
+ * 是每次编译临时生成的路径，对调用方毫无意义，所以只取行号、不把路径带出去。
+ *
+ * @returns {{ message: string, wrappedLine: number|null }|null}
  */
 function lastParseError(text) {
   if (!text) return null
@@ -50,13 +53,19 @@ function lastParseError(text) {
   let found = null
   for (let i = 0; i < lines.length; i++) {
     if (lines[i].indexOf('Parse Error:') < 0) continue
-    found = lines[i].replace(/^.*?Parse Error:/, 'Parse Error:').trim()
+    const message = lines[i].replace(/^.*?Parse Error:/, 'Parse Error:').trim()
+    let wrappedLine = null
     const next = lines[i + 1]
     if (next && /^\s+at:/.test(next)) {
-      found += ' @ ' + next.trim().replace(/^at:\s*/, '')
+      const lineMatch = next.match(/:(\d+)\)?\s*$/)
+      if (lineMatch) {
+        const parsed = Number(lineMatch[1])
+        if (Number.isFinite(parsed)) wrappedLine = parsed
+      }
     }
+    found = { message: message.slice(0, 300), wrappedLine }
   }
-  return found ? found.slice(0, 300) : null
+  return found
 }
 
 /**
@@ -73,22 +82,19 @@ async function readParseError(rt) {
     } catch (e) {
       return null
     }
-    const line = lastParseError(text)
-    if (line) return line
+    const parsed = lastParseError(text)
+    if (parsed) return parsed
     if (attempt < 3) await rt.sleep(60)
   }
   return null
 }
 
 /**
- * 把 "gdscript://xxx.gd:10" 里的包装行号换算成用户片段的行号。
+ * 把包装行号换算成用户片段的行号。
  * 返回 null 表示这条 parse 错误没有行号可换算。
  */
 function userLineFromParseError(parseError, userCodeStartLine) {
-  if (!parseError) return null
-  const match = parseError.match(/\.gd:(\d+)/)
-  if (!match) return null
-  const wrapped = Number(match[1])
+  const wrapped = Number(parseError && parseError.wrappedLine)
   const start = Number(userCodeStartLine)
   if (!Number.isFinite(wrapped) || !Number.isFinite(start) || start <= 0) return null
   const userLine = wrapped - start + 1
@@ -149,10 +155,12 @@ export function createInteractionTools(defineTool, rt) {
         if (command === 'eval' && resp && Number(resp.error_code) > 0) {
           const parseError = await readParseError(rt)
           if (parseError) {
-            resp.parse_error = parseError
+            // 只回 Godot 的原话；gdscript:// 那个临时路径每次编译都不同，
+            // 带出去只是噪音，行号已经单独给出。
+            resp.parse_error = parseError.message
             const userLine = userLineFromParseError(parseError, resp.user_code_start_line)
             if (userLine !== null) resp.error_line_in_your_code = userLine
-            resp.hint = 'Godot said: ' + parseError
+            resp.hint = 'Godot said: ' + parseError.message
               + (userLine !== null ? ' (line ' + userLine + ' of your snippet)' : '')
               + '. ' + (resp.hint || '')
           } else if (resp.hint) {
