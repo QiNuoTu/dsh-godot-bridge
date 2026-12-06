@@ -88,7 +88,7 @@
 
 | action | 该动作读取的键 |
 | --- | --- |
-| `connect` | `url` |
+| `connect` | `url` · `timeout` |
 | `disconnect` | — |
 | `send` | `message` |
 | `status` | — |

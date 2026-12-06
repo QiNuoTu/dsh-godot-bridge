@@ -2,7 +2,7 @@
 
 # dsh-godot-bridge
 
-[![version](https://img.shields.io/badge/version-0.1.8-58a6ff?style=flat-square)](https://github.com/QiNuoTu/dsh-godot-bridge/releases)
+[![version](https://img.shields.io/badge/version-0.1.9-58a6ff?style=flat-square)](https://github.com/QiNuoTu/dsh-godot-bridge/releases)
 [![DSH](https://img.shields.io/badge/DSH-0.2.2%20~%200.3.0-1f6feb?style=flat-square)](https://github.com/deepseek-ai/deepseek-harness)
 [![Godot](https://img.shields.io/badge/Godot-4.x-478cbf?style=flat-square&logo=godotengine&logoColor=white)](https://godotengine.org)
 [![license](https://img.shields.io/badge/license-MIT-3fb950?style=flat-square)](LICENSE)
@@ -101,14 +101,25 @@ A dedicated test project (Godot 4.7.2 stable, Forward+, RTX 3060), driven entire
 | Ordinary command (get_property / scene tree / eval) | 790–824 ms | **26–29 ms** | ~28× |
 | Screenshot | 942 ms | **73–94 ms** | ~11× |
 | 8-command batch | — | 224 ms | — |
+| 100 consecutive commands | — | 2668 ms (**27 ms each**) | — |
 
 The diagnosis: a raw TCP client sending 6 commands on one connection took about **1 ms each** — of those 800 ms, the engine accounted for 1 ms and the rest was the plugin spawning a `node` process per command. Moving to an in-process long-lived connection brought it back to milliseconds.
 
 Commands travel over one long-lived socket inside the plugin process (responses matched by `id`, serialized per port — the server rejects concurrent requests with `_busy`). If the connection cannot be established it falls back to the spawn path, matching the old behavior. A timeout **after** a request was sent is never retried, so a command with side effects cannot run twice. Eight concurrent commands take the same time as eight serial ones — the server still handles them one at a time, which is not a bottleneck at 26 ms a call.
 
+After 100 consecutive commands, object count (1528), node count (10) and orphan count (0) showed no drift, with 5 bytes of memory growth — no sign of a leak.
+
 ### Coverage
 
-2D and 3D main paths all pass: scene tree / UI / performance queries, keyboard and mouse injection, property reads and writes, method calls, `eval`, scene instantiation and switching, physics frame stepping, signals, group and class search; on the 3D side, rendering and screenshots, material hot-swapping, runtime object creation, camera control, RigidBody3D free fall (theoretical 0.2, stopped at 0.190), raycasts, particles, and environment fog/glow.
+108 commands in total (54 with action branches, 54 direct), verified by domain:
+
+**2D**: scene tree / UI / performance queries, keyboard and mouse injection, touch, property reads and writes, method calls, `eval`, scene instantiation and switching, physics frame stepping, signals, group and class search.
+
+**3D**: rendering and screenshots, material hot-swapping, runtime object creation, camera control, RigidBody3D free fall (theoretical 0.2, stopped at 0.190), raycasts, particles, environment fog and glow.
+
+**I/O and system**: audio playback and buses (Master=0.5 resolves to `-6.02 dB`, correct), navigation mesh creation and path solving (`total_length 11.3137` = √128, exact), `http_request`, `websocket`, headless batches (`HEADLESS_OK total=4950 engine=4.7.2-stable`), asynchronous signals (`await_signal` → trigger → `await_signal_poll` returns `args: [1]`), and gamepad axes.
+
+One cross-process detail: a headless instance prints `McpInteractionServer: Stopped` and releases the port, and the interactive instance stays `responsive: true` afterwards — the two do not interfere.
 
 ### Fixed in this round (all re-verified)
 
@@ -120,10 +131,15 @@ Commands travel over one long-lived socket inside the plugin process (responses 
 | `environment` declared only `get` but accepted `set` | Branch made explicit, `actions` is `["get","set"]` |
 | Missing action behaved ambiguously | Explicit `action is required: get or set` |
 | Unknown parameter keys were dropped silently | Response carries `warnings`, valid keys still apply |
+| `navigation_3d bake` reported success on an empty mesh | Response carries `polygon_count` / `vertex_count`; 0 means `success:false` |
+| `http_request` reported success with no response at all | `status_code 0` → `success:false`, with a `request_result` reason |
+| `websocket connect` reported success when the handshake failed | Only `OPEN` counts; response carries `connected` / `state` |
+
+The first six are "documented contract vs actual behavior"; the last three are the same root cause on the I/O side — **failure folded into success**.
 
 ### Not covered
 
-`multiplayer` / `rpc` / `websocket` / `http_request`, all `audio_*`, `navigation_*` and `path_3d`, the export branch, `godot_run_headless` batch mode, XR and mobile, and long-run stability (about 50 minutes in one session, no leak observed but not enough to conclude).
+Full bidirectional `multiplayer` (server ↔ client), `rpc`, the export branch, XR and mobile, long-run stability (longest single session about 50 minutes), and differences between editor-run and standalone runs.
 
 ## Fixes over upstream
 

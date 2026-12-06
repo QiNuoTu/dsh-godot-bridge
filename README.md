@@ -2,7 +2,7 @@
 
 # dsh-godot-bridge
 
-[![version](https://img.shields.io/badge/version-0.1.8-58a6ff?style=flat-square)](https://github.com/QiNuoTu/dsh-godot-bridge/releases)
+[![version](https://img.shields.io/badge/version-0.1.9-58a6ff?style=flat-square)](https://github.com/QiNuoTu/dsh-godot-bridge/releases)
 [![DSH](https://img.shields.io/badge/DSH-0.2.2%20~%200.3.0-1f6feb?style=flat-square)](https://github.com/deepseek-ai/deepseek-harness)
 [![Godot](https://img.shields.io/badge/Godot-4.x-478cbf?style=flat-square&logo=godotengine&logoColor=white)](https://godotengine.org)
 [![license](https://img.shields.io/badge/license-MIT-3fb950?style=flat-square)](LICENSE)
@@ -101,14 +101,25 @@ dsh plugin --profile web add github:QiNuoTu/dsh-godot-bridge
 | 普通命令（get_property / 场景树 / eval） | 790–824 ms | **26–29 ms** | ~28× |
 | 截图 | 942 ms | **73–94 ms** | ~11× |
 | 8 条命令批量 | — | 224 ms | — |
+| 100 条连续命令 | — | 2668 ms（**27 ms/条**） | — |
 
 关键定位：裸 TCP 客户端在同一连接上连发 6 条，每条约 **1 ms**——那 800 ms 里引擎只占 1 ms，其余全是插件层每条命令启动一个 `node` 进程的固定开销。改成进程内长连接后回到毫秒级。
 
 命令走插件进程内的一条长连接（按 `id` 匹配响应，同一端口串行——服务端用 `_busy` 拒绝并发）。连接建不起来时自动退回 spawn 一次性进程，行为与旧版一致；但请求**已经发出**之后的超时不会重发，避免一条有副作用的命令被执行两次。并发 8 条与串行 8 条耗时相同，服务端仍是逐条处理，单条已是 26 ms 量级，这个限制暂时不构成瓶颈。
 
+100 条连续命令跑完，对象 1528 / 节点 10 / 孤儿 0 全部零漂移，内存增长 5 字节——没有泄漏迹象。
+
 ### 覆盖范围
 
-2D 与 3D 主链路全通：场景树 / UI / 性能查询、键盘与鼠标注入、属性读写、方法调用、`eval`、场景实例化与切换、物理帧步进、信号、组与类搜索；3D 侧渲染与截图、材质热替换、运行时建物体、相机控制、RigidBody3D 落体（理论 0.2 停在 0.190）、射线、粒子、环境雾与辉光。
+命令总量 108 条（54 条带 action 分支 + 54 条直连），按域验证：
+
+**2D**：场景树 / UI / 性能查询、键盘与鼠标注入、触屏、属性读写、方法调用、`eval`、场景实例化与切换、物理帧步进、信号、组与类搜索。
+
+**3D**：渲染与截图、材质热替换、运行时建物体、相机控制、RigidBody3D 落体（理论 0.2 停在 0.190）、射线、粒子、环境雾与辉光。
+
+**I/O 与系统**：音频播放与总线（Master=0.5 折算 `-6.02 dB`，换算正确）、导航网格创建与路径求解（`total_length 11.3137` = √128，精确）、`http_request`、`websocket`、无头批处理（`HEADLESS_OK total=4950 engine=4.7.2-stable`）、异步信号（`await_signal` → 触发 → `await_signal_poll` 拿到 `args: [1]`）、手柄轴。
+
+另有一个跨进程细节：无头实例运行时会打印 `McpInteractionServer: Stopped` 并让出端口，跑完交互实例仍然 `responsive: true`——两个实例互不干扰。
 
 ### 本轮修复（均已复测）
 
@@ -120,10 +131,15 @@ dsh plugin --profile web add github:QiNuoTu/dsh-godot-bridge
 | `environment` 只声明 `get`，实际支持 `set` | 分支显式化，`actions` 补全为 `["get","set"]` |
 | 不传 action 时行为不明 | 明确报错 `action is required: get or set` |
 | 未知参数键被静默丢弃 | 回执带 `warnings`，合法键照常生效 |
+| `navigation_3d bake` 烘出空网格仍报成功 | 回执带 `polygon_count` / `vertex_count`，为 0 即 `success:false` |
+| `http_request` 完全没响应仍报成功 | `status_code 0` → `success:false`，并给出 `request_result` 原因 |
+| `websocket connect` 握手失败仍报成功 | 等到 `OPEN` 才算成功，回执带 `connected` / `state` |
+
+前六条是"参数与文档不一致"，后三条是同一个病根的 I/O 版本：**失败被折叠进成功**。
 
 ### 未覆盖
 
-`multiplayer` / `rpc` / `websocket` / `http_request` 等网络命令、`audio_*`、`navigation_*` 与 `path_3d`、导出分支、`godot_run_headless` 批量模式、XR 与移动端、长时间稳定性（单轮约 50 分钟，未见泄漏但不足以判定）。
+`multiplayer` 的完整双向互通（服务端 ↔ 客户端）、`rpc`、导出分支、XR 与移动端、长时间稳定性（单轮最长约 50 分钟）、编辑器内运行与独立运行的行为差异。
 
 ## 相对上游的修复
 

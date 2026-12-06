@@ -376,7 +376,7 @@ export function createRuntime(ctx, config, opts) {
   // 会显示"接管成功"而实际一条新行为都不生效。宁可明确报错，也不要无声降级。
   // 服务端在 get_instance_info 里上报 `protocol`；加新命令或改返回契约时两边
   // 一起 +1。
-  const PROTOCOL = 4
+  const PROTOCOL = 5
   function requireCurrentProtocol(inst) {
     const proto = Number(inst && inst.protocol)
     if (Number.isFinite(proto) && proto >= PROTOCOL) return null
@@ -385,8 +385,9 @@ export function createRuntime(ctx, config, opts) {
         + (Number.isFinite(proto) ? String(proto) : 'unknown')
         + '; this plugin requires ' + PROTOCOL + '). Those older builds silently lose real behavior: get_property'
         + ' returns success/null for a missing property, set_property skips type checking, screenshot cannot write'
-        + ' straight to disk with save_path, and unknown parameter keys are dropped without a warning. Stop that'
-        + ' instance (F8 in the editor, or quit in-game) and call godot_run_project again: it rewrites'
+        + ' straight to disk with save_path, unknown parameter keys are dropped without a warning, and bake /'
+        + ' http_request / websocket connect report success even when they produced nothing. Stop that instance'
+        + ' (F8 in the editor, or quit in-game) and call godot_run_project again: it rewrites'
         + ' <project>/autoload/mcp_interaction_server.gd whenever the on-disk copy differs from the shipped one.',
       protocol: Number.isFinite(proto) ? proto : null,
     }

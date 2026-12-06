@@ -25,7 +25,7 @@ test('插件要求的协议版本与 autoload 上报的一致', () => {
   const client = protocolOf(RUNTIME, /const PROTOCOL = (\d+)/)
   const server = protocolOf(GD, /"protocol":\s*(\d+)/)
   assert.equal(client, server, '改了一边就必须同步另一边: runtime=' + client + ', autoload=' + server)
-  assert.ok(client >= 4, '本次新增了未知参数键的 warnings 回执')
+  assert.ok(client >= 5, '本次新增了 bake / http_request / websocket 的失败语义')
 })
 
 test('get_property 对不存在的属性报错，而不是返回 success/null', () => {
@@ -101,6 +101,24 @@ test('服务端用生成的 PARAM_SETS 检查未知参数键', () => {
   // 校验必须发生在派发之前，否则命令已经执行完了才警告
   const dispatch = GD.indexOf('match command:')
   assert.ok(GD.indexOf('_unknown_keys = []') < dispatch, '未知键计算要在派发前')
+})
+
+test('I/O 类命令不再把失败折叠成 success', () => {
+  const nav = GD.slice(GD.indexOf('func _cmd_navigation_3d'), GD.indexOf('func _cmd_physics_3d'))
+  assert.match(nav, /polygon_count/, 'bake 回执要报多边形数')
+  assert.match(nav, /"success": polygons > 0/, '空网格必须是 success:false')
+  assert.match(nav, /_mark_nav_bake_done/, '要等烘焙真正结束，而不是固定等两帧')
+  assert.match(nav, /_nav_bake_done/, 'bake_finished 的落点必须是成员变量——lambda 按值捕获改不到局部变量')
+
+  const http = GD.slice(GD.indexOf('func _cmd_http_request'), GD.indexOf('func _cmd_websocket'))
+  assert.match(http, /status_code > 0/, '只有拿到响应才算 success')
+  assert.match(http, /No HTTP response/, 'status_code 0 要给出原因')
+  assert.match(http, /_http_result_name/, '要把 Result 枚举翻译成可读原因')
+
+  const ws = GD.slice(GD.indexOf('func _cmd_websocket'), GD.indexOf('func _cmd_multiplayer'))
+  assert.match(ws, /WebSocketPeer\.STATE_OPEN/, 'connect 必须等到 OPEN 才报成功')
+  assert.match(ws, /"connected": false/, '失败要明确 connected:false')
+  assert.match(GD, /"websocket":\s*\n\s*await _cmd_websocket\(params\)/, 'dispatch 必须 await，否则等不到握手结果')
 })
 
 test('PARAM_SETS 覆盖 environment 的 get/set 参数，与索引同源', () => {

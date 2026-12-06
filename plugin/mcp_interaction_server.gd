@@ -296,7 +296,7 @@ func _handle_command(json_str: String) -> void:
 		"http_request":
 			await _cmd_http_request(params)
 		"websocket":
-			_cmd_websocket(params)
+			await _cmd_websocket(params)
 		"multiplayer":
 			_cmd_multiplayer(params)
 		"rpc":
@@ -599,7 +599,7 @@ const PARAM_SETS: Dictionary = {
 	"video": ["action", "autoplay", "loop", "name", "node_path", "parent_path", "position", "video_path", "volume"],
 	"viewport": ["action", "color", "height", "msaa", "name", "node_path", "parent_path", "transparent_bg", "width"],
 	"wait": ["frame_type", "frames", "physics"],
-	"websocket": ["action", "message", "url"],
+	"websocket": ["action", "message", "timeout", "url"],
 	"window": ["action", "borderless", "fullscreen", "height", "position", "title", "vsync", "width"],
 	"world_settings": ["action", "gravity", "physics_fps"],
 }
@@ -1185,9 +1185,10 @@ func _cmd_get_instance_info() -> void:
 		# 协议版本：插件据此判断应答的实例是不是旧版 autoload。
 		# 旧实例会应答 get_performance 等老命令，但新行为（get_property 报错而不是
 		# 返回 null、set_property 类型校验、screenshot save_path、未知参数键的
-		# warnings）在它上面完全静默失效——没有这个字段，插件就只能"接管成功"
-		# 却一条新行为都不生效。加新命令或改现有命令的返回契约时同步 +1。
-		"protocol": 4,
+		# warnings、bake/http/websocket 的失败不再折叠成 success）在它上面完全
+		# 静默失效——没有这个字段，插件就只能"接管成功"却一条新行为都不生效。
+		# 加新命令或改现有命令的返回契约时同步 +1。
+		"protocol": 5,
 	})
 
 
@@ -3237,7 +3238,45 @@ func _cmd_http_request(params: Dictionary) -> void:
 		return
 	var result: Array = await http.request_completed
 	http.queue_free()
-	_send_response({"success": true, "status_code": result[1], "body": result[3].get_string_from_utf8()})
+	var result_code: int = int(result[0])
+	var status_code: int = int(result[1])
+	var body_text: String = result[3].get_string_from_utf8()
+	var payload: Dictionary = {
+		"status_code": status_code,
+		"body": body_text,
+		"request_result": _http_result_name(result_code),
+	}
+	if status_code > 0:
+		payload["success"] = true
+	else:
+		# status_code 0 = 根本没拿到 HTTP 响应（连接被拒、DNS 失败、TLS 握手
+		# 失败或超时）。旧实现照样回 success:true，调用方无法区分"200 但空体"
+		# 和"压根没连上"。注意：HTTP 4xx/5xx 仍是正数状态码，属于"成功拿到
+		# 了响应"，success 保持 true。
+		payload["success"] = false
+		payload["error"] = "No HTTP response: " + _http_result_name(result_code)
+		payload["hint"] = "status_code 0 means the request never produced a response. Check the scheme, host and port, and network reachability. HTTP 4xx/5xx still return a positive status_code."
+	_send_response(payload)
+
+
+## HTTPRequest.Result 的可读名，用于把 status_code 0 的原因说清楚。
+func _http_result_name(code: int) -> String:
+	match code:
+		HTTPRequest.RESULT_SUCCESS: return "success"
+		HTTPRequest.RESULT_CHUNKED_BODY_SIZE_MISMATCH: return "chunked_body_size_mismatch"
+		HTTPRequest.RESULT_CANT_CONNECT: return "cant_connect"
+		HTTPRequest.RESULT_CANT_RESOLVE: return "cant_resolve"
+		HTTPRequest.RESULT_CONNECTION_ERROR: return "connection_error"
+		HTTPRequest.RESULT_TLS_HANDSHAKE_ERROR: return "tls_handshake_error"
+		HTTPRequest.RESULT_NO_RESPONSE: return "no_response"
+		HTTPRequest.RESULT_BODY_SIZE_LIMIT_EXCEEDED: return "body_size_limit_exceeded"
+		HTTPRequest.RESULT_BODY_DECOMPRESS_FAILED: return "body_decompress_failed"
+		HTTPRequest.RESULT_REQUEST_FAILED: return "request_failed"
+		HTTPRequest.RESULT_DOWNLOAD_FILE_CANT_OPEN: return "download_file_cant_open"
+		HTTPRequest.RESULT_DOWNLOAD_FILE_WRITE_ERROR: return "download_file_write_error"
+		HTTPRequest.RESULT_REDIRECT_LIMIT_REACHED: return "redirect_limit_reached"
+		HTTPRequest.RESULT_TIMEOUT: return "timeout"
+		_: return "unknown(%d)" % code
 
 
 var _websocket: WebSocketPeer = null
@@ -3253,10 +3292,32 @@ func _cmd_websocket(params: Dictionary) -> void:
 			_websocket = WebSocketPeer.new()
 			var err: int = _websocket.connect_to_url(url)
 			if err != OK:
-				_send_response({"error": "WebSocket connect failed: %d" % err})
+				_send_response({"success": false, "connected": false, "action": "connect", "url": url, "error": "WebSocket connect failed to start: %d" % err})
 				_websocket = null
 				return
-			_send_response({"success": true, "action": "connect", "url": url})
+			# connect_to_url 返回 OK 只表示**开始**握手。必须 poll 到 OPEN 才算
+			# 连上——旧实现直接回 success:true，连接被拒时也如此，调用方还得再
+			# 查一次 status 才发现是 CLOSED。
+			var timeout_ms: int = int(float(params.get("timeout", 5)) * 1000.0)
+			var deadline: int = Time.get_ticks_msec() + timeout_ms
+			var state: int = _websocket.get_ready_state()
+			while state == WebSocketPeer.STATE_CONNECTING and Time.get_ticks_msec() < deadline:
+				await get_tree().process_frame
+				_websocket.poll()
+				state = _websocket.get_ready_state()
+			if state != WebSocketPeer.STATE_OPEN:
+				_send_response({
+					"success": false,
+					"action": "connect",
+					"url": url,
+					"connected": false,
+					"state": _websocket_state_name(state),
+					"error": "WebSocket handshake did not reach OPEN within %d ms" % timeout_ms,
+					"hint": "The peer never opened. Check that a server is listening on that host/port and that it speaks WebSocket (not plain HTTP).",
+				})
+				_websocket = null
+				return
+			_send_response({"success": true, "action": "connect", "url": url, "connected": true, "state": "open"})
 		"disconnect":
 			if _websocket != null:
 				_websocket.close()
@@ -3272,12 +3333,28 @@ func _cmd_websocket(params: Dictionary) -> void:
 			_send_response({"success": true, "action": "send"})
 		"status":
 			if _websocket == null:
-				_send_response({"success": true, "status": "disconnected"})
+				_send_response({"success": true, "status": "disconnected", "connected": false})
 				return
 			_websocket.poll()
-			_send_response({"success": true, "status": _websocket.get_ready_state()})
+			var st: int = _websocket.get_ready_state()
+			_send_response({
+				"success": true,
+				"status": st,
+				"state": _websocket_state_name(st),
+				"connected": st == WebSocketPeer.STATE_OPEN,
+			})
 		_:
 			_unknown_action("websocket", action)
+
+
+## WebSocketPeer.ReadyState 的可读名。
+func _websocket_state_name(state: int) -> String:
+	match state:
+		WebSocketPeer.STATE_OPEN: return "open"
+		WebSocketPeer.STATE_CONNECTING: return "connecting"
+		WebSocketPeer.STATE_CLOSING: return "closing"
+		WebSocketPeer.STATE_CLOSED: return "closed"
+		_: return "unknown(%d)" % state
 
 
 func _cmd_multiplayer(params: Dictionary) -> void:
@@ -4132,6 +4209,17 @@ func _cmd_camera_attributes(params: Dictionary) -> void:
 	_send_response({"success": true, "action": "set"})
 
 
+## NavigationRegion3D.bake_finished 的落点。
+##
+## 不能用局部变量 + lambda：GDScript 的 lambda 按**值**捕获外层局部变量，
+## 在回调里赋值改不到外面那份，循环会一直等到帧数上限才发现结果。
+var _nav_bake_done: bool = false
+
+
+func _mark_nav_bake_done() -> void:
+	_nav_bake_done = true
+
+
 func _cmd_navigation_3d(params: Dictionary) -> void:
 	var action: String = params.get("action", "create")
 	match action:
@@ -4159,10 +4247,42 @@ func _cmd_navigation_3d(params: Dictionary) -> void:
 			if node == null or not node is NavigationRegion3D:
 				_send_response({"error": "NavigationRegion3D not found: %s" % node_path})
 				return
-			(node as NavigationRegion3D).bake_navigation_mesh()
-			await get_tree().process_frame
-			await get_tree().process_frame
-			_send_response({"success": true, "action": "bake"})
+			var region: NavigationRegion3D = node as NavigationRegion3D
+			# bake_navigation_mesh 是异步的，且**空区域也会"成功"**：没有可烘的
+			# 几何体时产出一张 0 多边形的网格。旧实现固定回 success:true，调用方
+			# 以为导航就绪，接着 navigate_path 拿到空路径继续往下走。
+			# 这里等烘焙真正落地，并把多边形/顶点数写进回执。
+			var finished_signal: bool = region.has_signal("bake_finished")
+			_nav_bake_done = false
+			if finished_signal:
+				region.bake_finished.connect(_mark_nav_bake_done, CONNECT_ONE_SHOT)
+			region.bake_navigation_mesh()
+			var waited: int = 0
+			while waited < 600:
+				await get_tree().process_frame
+				waited += 1
+				if _nav_bake_done:
+					break
+				if region.navigation_mesh != null and region.navigation_mesh.get_polygon_count() > 0:
+					break
+			if finished_signal:
+				region.bake_finished.disconnect(_mark_nav_bake_done)
+			var polygons: int = 0
+			var vertices: int = 0
+			if region.navigation_mesh != null:
+				polygons = region.navigation_mesh.get_polygon_count()
+				vertices = region.navigation_mesh.get_vertices().size()
+			var payload: Dictionary = {
+				"action": "bake",
+				"success": polygons > 0,
+				"polygon_count": polygons,
+				"vertex_count": vertices,
+				"frames_waited": waited,
+			}
+			if polygons == 0:
+				payload["error"] = "Bake produced an empty navigation mesh"
+				payload["hint"] = "The region had no geometry to bake from. Put MeshInstance3D children under it (with parsed geometry or collision), then bake again. navigate_path returns an empty path until the mesh has polygons."
+			_send_response(payload)
 		_:
 			_unknown_action("navigation_3d", action)
 
