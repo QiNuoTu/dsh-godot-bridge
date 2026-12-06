@@ -14,8 +14,7 @@
     "cordis.patch.yml",
     "README.md",
     "README.en.md",
-    "LICENSE",
-    "assets/"
+    "LICENSE"
   ],
   "keywords": [
     "dsh",
@@ -64,5 +63,6 @@
   "homepage": "https://github.com/QiNuoTu/dsh-godot-bridge#readme",
   "bugs": {
     "url": "https://github.com/QiNuoTu/dsh-godot-bridge/issues"
-  }
+  },
+  "author": "QiNuoTu"
 }

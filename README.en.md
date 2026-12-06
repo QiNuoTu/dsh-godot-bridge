@@ -1,4 +1,4 @@
-<img src="assets/banner.jpg" width="100%" alt="dsh-godot-bridge — a bridge between DeepSeek Harness and a running Godot game">
+<img src="https://raw.githubusercontent.com/QiNuoTu/dsh-godot-bridge/main/assets/banner.jpg" width="100%" alt="dsh-godot-bridge — a bridge between DeepSeek Harness and a running Godot game">
 
 # dsh-godot-bridge
 
