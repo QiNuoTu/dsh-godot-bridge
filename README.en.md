@@ -2,7 +2,7 @@
 
 # dsh-godot-bridge
 
-[![version](https://img.shields.io/badge/version-0.1.11-58a6ff?style=flat-square)](https://github.com/QiNuoTu/dsh-godot-bridge/releases)
+[![version](https://img.shields.io/badge/version-0.1.12-58a6ff?style=flat-square)](https://github.com/QiNuoTu/dsh-godot-bridge/releases)
 [![DSH](https://img.shields.io/badge/DSH-0.2.2%20~%200.3.0-1f6feb?style=flat-square)](https://github.com/deepseek-ai/deepseek-harness)
 [![Godot](https://img.shields.io/badge/Godot-4.x-478cbf?style=flat-square&logo=godotengine&logoColor=white)](https://godotengine.org)
 [![license](https://img.shields.io/badge/license-MIT-3fb950?style=flat-square)](LICENSE)
@@ -10,9 +10,9 @@
 
 **[中文](README.md) · [English](README.en.md)**
 
-DSH plugin for **full-stack Godot 4.x game development**. 12 tools drive a running engine through its in-game TCP interaction server — scene inspection, scene building, input injection, screenshots, `eval`, headless runs, project file editing and export.
+DSH plugin for **full-stack Godot 4.x game development**. 12 tools drive the engine through its in-game TCP interaction server — scene inspection, scene building, input injection, screenshots, `eval`, headless runs, project file editing and export.
 
-You do not need the editor open or a game started by hand: the tools bring the engine up themselves — `godot_run_project` for an interactive instance, `godot_run_headless` for a headless batch — and manage the lifecycle too: an instance already running the same project is adopted rather than duplicated, and only processes this plugin started are ever stopped.
+No editor and no hand-started engine required: the tools bring it up themselves — `godot_run_project` for an interactive instance, `godot_run_headless` for a headless batch — and manage the lifecycle too: an instance already running the same project is adopted rather than duplicated, and only processes this plugin started are ever stopped.
 
 Two on-demand skills ship alongside: `godot-bridge` (the tool operating contract) and `godot-4-development` (full-stack development knowledge covering renderer choice, 2D/3D graphics and physics, GDScript/C#, shaders, audio, animation, UI, i18n and export).
 
@@ -79,7 +79,7 @@ When the host provides the `skills` service (`@deepseek-ai/dsh-skill` plus `dsh-
 | `godot-bridge` | Tool operating contract: launch channel, instance ownership, debugger vs eval, ports and protocol | Before using any `godot_*` tool | This repository |
 | `godot-4-development` | Godot 4 full-stack development knowledge: renderers, 2D/3D, GDScript/C#, shaders, animation, UI, export | Writing scripts, building scenes, implementing gameplay | Merged from [akira399/dsh-godot-skill](https://github.com/akira399/dsh-godot-skill) (MIT) |
 
-The 20 domains of `godot-4-development` (platform/export, editor, 2D/3D graphics and physics, shaders, scripting, audio, import, input, navigation, networking, i18n, window/OS, mobile/XR, GUI, animation, files, misc) each live in their own file under `references/`; the main file keeps only the index plus the general chapters (core concepts, project layout, renderer choice, workflow, node selection, templates). Loading the skill reads about 3,200 tokens, and a specific domain is then one 0.5–1.5 KB slice — instead of pulling a 4,000-token table into context every time.
+`godot-4-development` is split into a main file plus 24 references: the main file keeps only the must-read parts (core concepts, renderer choice) and two indexes, about 1,365 tokens on load. The 20 domains (platform/export, editor, 2D/3D graphics and physics, shaders, scripting, audio, import, input, navigation, networking, i18n, window/OS, mobile/XR, GUI, animation, files, misc) each get a file, alongside four general references (project layout, workflow, node selection, code templates) — all under `references/`, 0.5–1.5 KB each, read on demand.
 
 - The **12 `godot_*` tools** enter the model schema only after either skill loads. Two ways to load one: the model calls `skill` on its own from the description, or the user types `/godot-bridge` or `/godot-4-development`. After a `resume` or `fork`, the `godot_*` declarations retained in the request header restore the state — no reload needed.
 - Contract and tools are driven by one state. Without that service the plugin falls back to resident prompt sections plus always-visible tools, so behavior never regresses. `skills` is an optional dependency and is deliberately absent from the entry's `inject` array — a host without it must still load the plugin.

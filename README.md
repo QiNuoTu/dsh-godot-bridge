@@ -2,7 +2,7 @@
 
 # dsh-godot-bridge
 
-[![version](https://img.shields.io/badge/version-0.1.11-58a6ff?style=flat-square)](https://github.com/QiNuoTu/dsh-godot-bridge/releases)
+[![version](https://img.shields.io/badge/version-0.1.12-58a6ff?style=flat-square)](https://github.com/QiNuoTu/dsh-godot-bridge/releases)
 [![DSH](https://img.shields.io/badge/DSH-0.2.2%20~%200.3.0-1f6feb?style=flat-square)](https://github.com/deepseek-ai/deepseek-harness)
 [![Godot](https://img.shields.io/badge/Godot-4.x-478cbf?style=flat-square&logo=godotengine&logoColor=white)](https://godotengine.org)
 [![license](https://img.shields.io/badge/license-MIT-3fb950?style=flat-square)](LICENSE)
@@ -10,9 +10,9 @@
 
 **[中文](README.md) · [English](README.en.md)**
 
-DSH 插件：**Godot 4.x 全栈游戏开发**。12 个工具通过 TCP 交互服务器驱动运行中的引擎——场景检视、场景搭建、输入注入、截图、`eval`、无头运行、项目文件编辑与导出。
+DSH 插件：**Godot 4.x 全栈游戏开发**。12 个工具通过 TCP 交互服务器驱动引擎——场景检视、场景搭建、输入注入、截图、`eval`、无头运行、项目文件编辑与导出。
 
-不必先打开编辑器，也不必手动起游戏：工具会自己在后台拉起引擎——`godot_run_project` 起一个可交互实例，`godot_run_headless` 跑无头批次；实例生命周期也由插件管：同项目已在跑就接管而不是重复启动，只停自己起的进程。
+不必先打开编辑器，也不必手动起引擎：工具会自己在后台拉起实例——`godot_run_project` 起一个可交互实例，`godot_run_headless` 跑无头批次；实例生命周期也由插件管：同项目已在跑就接管而不是重复启动，只停自己起的进程。
 
 随包还提供两个按需加载技能：`godot-bridge`（工具操作契约）与 `godot-4-development`（全栈开发知识，覆盖渲染器选型、2D/3D 图形与物理、GDScript/C#、着色器、音频、动画、UI、国际化与导出）。
 
@@ -79,7 +79,7 @@ dsh plugin --profile web add github:QiNuoTu/dsh-godot-bridge
 | `godot-bridge` | 工具操作契约：启动通道、实例所有权、调试器与 eval、端口与协议 | 用 `godot_*` 工具之前 | 本仓库 |
 | `godot-4-development` | Godot 4 全栈开发知识：渲染器、2D/3D、GDScript/C#、着色器、动画、UI、导出 | 写脚本、搭场景、做玩法时 | 合自 [akira399/dsh-godot-skill](https://github.com/akira399/dsh-godot-skill)（MIT） |
 
-`godot-4-development` 的 20 个领域（平台导出、编辑器、2D/3D 图形与物理、着色器、脚本、音频、导入、输入、导航、网络、国际化、窗口、移动端/XR、GUI、动画、文件、杂项）各成文件放在 `references/`，主文件只留索引与通用章节（核心概念、项目结构、渲染器、工作流、选型、模板）。加载技能时读主文件约 3,200 token，需要某个领域时再读那一个 0.5–1.5 KB 的切片——而不是一次把 4,000 token 的整表搬进上下文。
+`godot-4-development` 拆成「主文件 + 24 份参考」：主文件只留必读部分（核心概念、渲染器选型）与两张索引，加载约 1,365 token；20 个领域（平台导出、编辑器、2D/3D 图形与物理、着色器、脚本、音频、导入、输入、导航、网络、国际化、窗口、移动端/XR、GUI、动画、文件、杂项）各一份，加上项目结构、工作流、节点选型、代码模板四份通用参考，都在 `references/` 下（每份 0.5–1.5 KB），用到哪个读哪个。
 
 - **12 个 `godot_*` 工具**只在任一技能加载成功后才进入模型 schema。加载方式有两种：模型按描述自行调用 `skill`，或用户直接输入 `/godot-bridge` 或 `/godot-4-development`。`resume` / `fork` 之后靠请求头里保留的 `godot_*` 声明恢复，不需要重新加载。
 - 约束与工具由同一份状态驱动。宿主没有该服务时自动退回常驻提示词小节 + 工具始终可见，行为与旧版一致。`skills` 是可选依赖，不在入口的 `inject` 数组里——缺少它不会让插件整行静默不加载。
