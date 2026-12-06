@@ -2,7 +2,7 @@
 
 # dsh-godot-bridge
 
-[![version](https://img.shields.io/badge/version-0.1.10-58a6ff?style=flat-square)](https://github.com/QiNuoTu/dsh-godot-bridge/releases)
+[![version](https://img.shields.io/badge/version-0.1.11-58a6ff?style=flat-square)](https://github.com/QiNuoTu/dsh-godot-bridge/releases)
 [![DSH](https://img.shields.io/badge/DSH-0.2.2%20~%200.3.0-1f6feb?style=flat-square)](https://github.com/deepseek-ai/deepseek-harness)
 [![Godot](https://img.shields.io/badge/Godot-4.x-478cbf?style=flat-square&logo=godotengine&logoColor=white)](https://godotengine.org)
 [![license](https://img.shields.io/badge/license-MIT-3fb950?style=flat-square)](LICENSE)
@@ -78,6 +78,8 @@ When the host provides the `skills` service (`@deepseek-ai/dsh-skill` plus `dsh-
 |---|---|---|---|
 | `godot-bridge` | Tool operating contract: launch channel, instance ownership, debugger vs eval, ports and protocol | Before using any `godot_*` tool | This repository |
 | `godot-4-development` | Godot 4 full-stack development knowledge: renderers, 2D/3D, GDScript/C#, shaders, animation, UI, export | Writing scripts, building scenes, implementing gameplay | Merged from [akira399/dsh-godot-skill](https://github.com/akira399/dsh-godot-skill) (MIT) |
+
+The 20 domains of `godot-4-development` (platform/export, editor, 2D/3D graphics and physics, shaders, scripting, audio, import, input, navigation, networking, i18n, window/OS, mobile/XR, GUI, animation, files, misc) each live in their own file under `references/`; the main file keeps only the index plus the general chapters (core concepts, project layout, renderer choice, workflow, node selection, templates). Loading the skill reads about 3,200 tokens, and a specific domain is then one 0.5–1.5 KB slice — instead of pulling a 4,000-token table into context every time.
 
 - The **12 `godot_*` tools** enter the model schema only after either skill loads. Two ways to load one: the model calls `skill` on its own from the description, or the user types `/godot-bridge` or `/godot-4-development`. After a `resume` or `fork`, the `godot_*` declarations retained in the request header restore the state — no reload needed.
 - Contract and tools are driven by one state. Without that service the plugin falls back to resident prompt sections plus always-visible tools, so behavior never regresses. `skills` is an optional dependency and is deliberately absent from the entry's `inject` array — a host without it must still load the plugin.

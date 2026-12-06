@@ -87,227 +87,31 @@ renderer/rendering_method.web="gl_compatibility"
 
 ## 4. 各领域特性 → 实现速查
 
-### 4.1 平台与导出
-- 编辑器与导出：Windows（x86/ARM，64/32 位）、macOS（x86/ARM，仅 64 位）、Linux（x86/ARM 64/32 位；rv64/ppc64/ppc32/loongarch64 需自行编译）、Android（编辑器实验性）、Web（4.0 实验性）。
-- 仅运行导出项目：iOS。
-- C# 项目**无法导出 Web**（请用 GDScript 或 Godot 3）；Android/iOS 的 C# 自 4.2 起为实验性；iOS 仅 arm64。
-- 命令行导出：`godot --headless --path . --export-release "Windows Desktop" build/game.exe`；可用 CI 平台自动导出部署。
+20 个领域各自成文件，放在 `references/`。**只读你需要的那一个**——整读 20 个等于把拆掉的部分又拼回来。
+路径相对本文件所在目录，例如 `references/4.4-2d-physics.md`。
 
-### 4.2 编辑器能力（AI 常用）
-- 场景树编辑器、内置脚本编辑器（支持外部编辑器：VSCode、Vim）、GDScript 调试器（含多线程调试）、可视化性能分析器（CPU/GPU 各阶段耗时）、性能监视器（可加自定义监视器）、Tracy/Perfetto 追踪分析器。
-- 脚本热重载、场景热编辑（改动即时反映到运行中的项目）；运行多个项目实例（客户端/服务器测试）；内嵌游戏面板。
-- 2D/3D 选择节点后可在运行项目中检查（远程检查器）；标尺工具测距；3D 顶点吸附；“Focus Selection”两次跟踪选中对象。
-- 内置离线类参考；多语言编辑器；插件（资产库下载或用 GDScript 自写）；项目管理器可导入资产库项目。
-- AI 注意：项目多数操作可纯命令行完成（`godot --headless --path . --quit-after N` 等），但**烘焙光照贴图、生成导航网格、导入资源**等编辑器操作需要编辑器或 `--import` 步骤。
-
-### 4.3 2D 图形与工具
-- 精灵/多边形/线条：`Sprite2D`、`Polygon2D`、`Line2D`（支持纹理）；动画精灵 `AnimatedSprite2D`（配 `SpriteFrames`）。
-- 视差：`Parallax2D` + `ParallaxLayer`（编辑器可预览的伪 3D 效果）。
-- 2D 光照：`PointLight2D`/`DirectionalLight2D`（点光源支持全向/聚光、硬/软阴影逐光调节）；配合法线/镜面贴图；`LightOccluder2D` + `OccluderPolygon2D` 生成实时 SDF 遮挡，可用于 2D 全局光。
-- 字体：位图字体（BMFont 导出或从图像导入，仅等宽）；动态字体 TTF/OTF/WOFF1/WOFF2（FreeType 或 MSDF 多通道 SDF 光栅化），支持彩色字体/表情、轮廓、可变字体与 OpenType 连字、模拟粗斜体、超采样、亚像素定位、LCD 优化；SDF 字体可任意分辨率缩放。
-- SVG：`DPITexture` 导入类型 + Oversampling，运行时重光栅化更清晰；`CanvasItem` 过采样可按节点缩放提升清晰度。
-- 粒子：`GPUParticles2D`（GPU，支持自定义粒子着色器）与 `CPUParticles2D`；可选 2D HDR 渲染增强辉光；debanding 减少色带；HDR 输出（受平台/渲染器支持）。
-- TileMap：`TileMapLayer`（4.3+ 推荐）或 `TileMap`，配 `TileSet` 做 2D 图块关卡。
-- 相机：`Camera2D`，内置平滑（`position_smoothing_enabled`）与拖动边距（`drag_margin_*`）。
-- 路径：`Path2D`（编辑器绘制或程序生成）+ `PathFollow2D`（沿路径移动节点）。
-- 几何辅助：`Geometry2D`（相交、裁剪、凸包等）。
-
-### 4.4 2D 物理
-- 物理体：`StaticBody2D`（静态）、`AnimatableBody2D`（仅脚本/动画移动，如门、平台）、`RigidBody2D`（刚体）、`CharacterBody2D`（角色）、关节 `Joint2D`（`PinJoint2D`、`GrooveJoint2D`、`DampedSpringJoint2D`）、`Area2D`（区域，检测进入/离开）。
-- 物理插值：项目设置 `physics/common/physics_interpolation=true`（平滑移动，尤其适合高刷新率）。
-- 碰撞：内置形状（线段、盒、圆、胶囊、世界边界无限平面）→ `CollisionShape2D`；`CollisionPolygon2D` 可手绘或从精灵自动生成。
-- 层与掩码：`collision_layer` / `collision_mask`（32 位位掩码）决定谁与谁碰撞/检测；`Area2D` 的 `body_entered` / `area_entered` 信号做触发、拾取、伤害判定。
-
-### 4.5 3D 图形
-- 光照模型：线性 HDR 内部光照、debanding、HDR 输出；PBR 遵循迪士尼模型：Burley/Lambert/Lambert Wrap(half-Lambert)/Toon 漫反射；Schlick-GGX/Toon/Disabled 高光；粗糙度-金属度工作流（ORM 纹理）；地平线高光遮蔽（Filament）；法线贴图；视差/浮雕贴图（距离自动 LOD）；细节贴图；次表面散射与透射；屏幕空间折射（按粗糙度模糊）；近/远渐隐（透明度混合或抖动）。
-- 灯光：`DirectionalLight3D`（日月）、`OmniLight3D`、`SpotLight3D`（锥角/衰减可调）、`AreaLight3D`（矩形区域光，可带纹理）；逐灯调节高光/间接光/体积雾能量；灯光“尺寸”影响阴影半影；距离淡化系统提性能；Forward+ 下集群前向渲染，光源数量无上限。
-- 阴影：Directional 正交（最快）/PSSM 2/4 分段（可混合）；Omni 双抛物面（快）/立方体贴图（准）；Spot 单纹理；支持彩色投影纹理；法线偏移与阴影压平缓解失真/悬浮；类 PCSS 阴影模糊。
-- 全局光照：
-  - `LightmapGI`：烘焙光照贴图（GPU 计算着色器烘焙，快；仅编辑器可烘焙，运行时不可更新；支持只烘焙间接光、混合烘焙、探针照明动态物体、球谐定向光、shadowmask、烘焙超采样、JNLM 内置去噪或 OIDN 高质量去噪、双三次过滤）。
-  - `VoxelGI`：体素 GI 探针，支持动态光**和**动态遮挡物、反射；需快速烘焙（编辑器或运行时含导出项目均可）。
-  - `SDFGI`：有符号距离场 GI，为大型开放世界设计，支持动态光（不支持动态遮挡物）、反射，无需烘焙。
-  - `SSIL`：屏幕空间间接光照，全实时，支持任意自发光（含贴花）。
-  - VoxelGI/SDFGI 可半分辨率渲染 GI 以提高性能（兼容 MSAA）。
-- 反射：体素反射、SDF 反射、`ReflectionProbe`（快烘焙或慢实时，可开视差盒校正）、屏幕空间反射（按材质粗糙度）；可混用反射技术。
-- 贴花：`Decal`，支持反照率/自发光/ORM/法线；纹理通道平滑叠加；法线淡化；无需实时网格生成，可在蒙皮网格上使用；距离淡化提性能。
-- 天空：`Sky`（HDRI 全景；程序/物理天空响应定向光；自定义天空着色器可动画；环境光/镜面辐射图可实时更新）。
-- 雾：指数深度雾、指数高度雾（`Environment` 中配置）、大气透视自动匹配天空色、太阳散射、雾对天空影响控制、材质忽略雾。
-- 体积雾：全局体积雾（对光影反应；VoxelGI/SDFGI 时受间接光影响）；`FogVolume` 节点加/减雾（盒/椭圆/圆锥/圆柱/3D 纹理密度图），每体积可自定义着色器。
-- 粒子：`GPUParticles3D`（子发射器、尾迹、吸引器（仅 3D：盒/球/向量场）、碰撞（盒/球/烘焙 SDF/实时高度图））；`CPUParticles3D`。
-- 后期（`WorldEnvironment` + `Environment`）：色调映射（Linear/Reinhard/Filmic/ACES/AgX）、自动曝光（视口亮度）或手动、景深（盒/六边形/圆形散景）、SSAO（半/全分辨率）、辉光（双三次放大；Screen/Soft Light/Add/Replace/Mix 混合；污渍贴图；可当屏幕空间模糊）、颜色校正（1D 渐变或 3D LUT）、粗糙度限幅器、亮度/对比度/饱和度。
-- 纹理过滤：最近邻/双线性/三线性/各向异性（按用途而非按纹理定义）。VRAM 压缩：BPTC（桌面高质量）、ASTC（移动高质量）、ETC2（移动快速）、S3TC（桌面快速）、Basis Universal（一次编码全平台）。
-- 抗锯齿：TAA、FSR2.2（原生分辨率高质量时间 AA）、MSAA（2D/3D）、FXAA、SSAA（双线性放大 + 3D 分辨率比例 >1.0）、逐材质 Alpha AA（Alpha-to-Coverage / Alpha 哈希）。
-- 分辨率缩放：低分辨率渲染 3D 同时保持 2D 原始比例；最近邻/双线性/FSR1/FSR2.2.1；mipmap LOD 偏置自动调整（可手动）。
-- 相机：`Camera3D` 透视/正交/视锥偏移；多相机渲染到 `SubViewport`。
-
-### 4.6 3D 工具与物理
-- 内置网格：立方体、圆柱/圆锥、（半）球、棱柱、平面、四边形、圆环、条带、管状（`MeshInstance3D` + `BoxMesh` 等）。
-- `GridMap`（3D 图块关卡）、CSG（`CSGBox3D` 等，原型用）、程序式几何（`SurfaceTool`、`ArrayMesh`、`ImmediateMesh`）、`Path3D` + `PathFollow3D`、`Geometry3D`。
-- 场景导出 glTF 2.0（编辑器或运行时均可）。
-- 物理体：`StaticBody3D`、`AnimatableBody3D`、`RigidBody3D`、`CharacterBody3D`、`VehicleBody3D`（街机车辆，非真实模拟）、关节 `Joint3D`（Pin/D6/ConeTwist/Generic6DOF/Hinge/Slider）、`SoftBody`（软体）、布娃娃（多 `PhysicalBone3D` + 关节）、`Area3D`；物理插值同 2D。
-- 碰撞形状：盒/球/胶囊/圆柱/世界边界；编辑器可从任意网格生成三角形碰撞形状（trimesh）或一个/多个凸碰撞形状（convex）。
-- 位掩码与 2D 相同：`collision_layer` / `collision_mask`。
-
-### 4.7 着色器
-- 语言：GLSL 启发的 Godot 着色器语言（`.gdshader`）；类型：`shader_type canvas_item`（2D：顶点/片段/光照）、`shader_type spatial`（3D：顶点/片段/光照/天空/雾）、`shader_type particles`（粒子）、`shader_type sky`、`shader_type fog`。
-- 2D 可写自定义顶点/片段/灯光着色器；3D 可写自定义顶点/片段/灯光/天空/雾着色器。
-- `DrawableTexture2D` 可让自定义着色器实时程序化生成/修改纹理。
-- 可视化着色器编辑器 + 可视化着色器插件；GitHub 上 gdshader 代码块高亮。
-- 简单示例（2D 变色精灵）：
-```gdscript
-shader_type canvas_item;
-uniform vec4 tint : source_color = vec4(1.0);
-void fragment() { COLOR = texture(TEXTURE, UV) * tint; }
-```
-
-### 4.8 脚本
-- 通用：脚本扩展节点的 OOP 设计；信号与组通信；跨语言脚本（GDScript ↔ C#）；2D/3D/4D 线性代数类型（Vector2/3/4、Transform2D/3D、Quaternion、Basis）。
-- **GDScript**：高级解释型语言，可选静态类型，语法受 Python 启发但**不是** Python；支持线程（`Thread`、`Semaphore`、`Mutex`）。
-- **C#**：单一二进制（体积小、依赖少）；.NET 8+；完整 C# 12；支持 Windows/Linux/macOS；Android/iOS 实验性（4.2+，iOS 仅 arm64）；**不支持 Web**；建议外部 IDE。
-- **GDExtension**（C/C++/Rust/D 等）：按需链接本机库；官方 C/C++ 绑定；社区 D/Swift/Rust 绑定；游戏逻辑优先 GDScript 或 C#。
-- GDScript 常用语法：
-```gdscript
-extends CharacterBody2D
-class_name Player            # 全局可引用类型名
-
-@export var speed := 200.0   # 编辑器可见导出变量
-@onready var sprite := $Sprite2D   # 场景就绪后取节点
-var hp := 100
-const MAX_HP := 100
-enum State { IDLE, RUN }
-
-func _ready() -> void:
-    add_to_group("players")
-    print("Hello, %s!" % name)
-
-func _physics_process(delta: float) -> void:
-    var dir := Input.get_vector("move_left", "move_right", "move_up", "move_down")
-    velocity = dir * speed
-    move_and_slide()
-
-func _process(delta: float) -> void:
-    pass
-
-func take_damage(amount: int) -> void:
-    hp -= amount
-    if hp <= 0: queue_free()   # 安全删除节点
-```
-
-### 4.9 音频
-- 输出：单声道/立体声/5.1/7.1；2D/3D 定位与非定位播放（`AudioStreamPlayer` / `AudioStreamPlayer2D` / `AudioStreamPlayer3D`）；2D/3D 多普勒。
-- 音频总线：可重路由的 `AudioBusLayout` + 数十种效果（`AudioEffectReverb`、`AudioEffectEQ`、`AudioEffectCompressor`、`AudioEffectLimiter`、`AudioEffectDistortion`、`AudioEffectDelay`、`AudioEffectPitchShift`、`AudioEffectChorus` 等），在“音频”面板编辑。
-- 复音（单节点同时播放多音，`max_polyphony`）、随机音量/音高、实时音高缩放、顺序/随机采样（`AudioStreamRandomizer`，随机可防重复）。
-- `AudioListener2D` / `AudioListener3D` 从相机之外的位置收听；程序式音频（`AudioStreamGenerator` + `AudioStreamGeneratorPlayback`）；麦克风录音（`AudioStreamMicrophone`）；文本转语音（`DisplayServer.tts_*`，平台引擎）；MIDI 输入（`MidiMessage`，无输出）。
-- 后端 API：Windows WASAPI、macOS CoreAudio、Linux PulseAudio 或 ALSA。
-
-### 4.10 导入
-- 自定义导入插件（`EditorImportPlugin`）。
-- 图片：见《导入图像》（PNG/JPG/WebP/SVG 等，带压缩与 mipmap 设置）。
-- 音频：WAV（可选 QOA 或 IMA-ADPCM 压缩）、Ogg Vorbis、MP3。
-- 3D 场景：**glTF 2.0（推荐）**；`.blend`（透明调用 Blender 的 glTF 导出）；FBX（透明调用 FBX2glTF）；Collada `.dae`；Wavefront OBJ（仅静态）。运行时与导出项目也可加载 glTF 2.0。
-- 导入时用 Mikktspace 生成切线，保证与 Blender 等一致。
-- 导入设置位于资源导入面板（`Import` 标签）；重新导入：`godot --headless --path . --import`。
-
-### 4.11 输入
-- `InputMap` 输入映射系统：硬编码输入事件或可重映射输入动作；轴值可映射到两个动作并配置死区；同一套代码支持键盘与手柄。
-- 键盘：物理按键模式（`physical_keycode`）布局无关；鼠标：光标可见/隐藏/捕获/限制，自定义或系统光标，捕获时 Windows/Linux 用原始输入绕过系统加速；游戏手柄：最多 8 个，支持 LED 颜色、运动传感器（陀螺仪瞄准）；数位板/笔：压力与倾斜。
-- 推荐 API：`Input.is_action_pressed("jump")`、`Input.get_vector(...)`、`_input(event)` / `_unhandled_input(event)`、`InputEventKey/MouseButton/JoypadMotion`。
-```gdscript
-func _unhandled_input(event: InputEvent) -> void:
-    if event is InputEventMouseButton and event.pressed:
-        print("点击于 ", event.position)
-```
-
-### 4.12 导航
-- `AStar2D` / `AStar3D`（2D/3D A* 算法，程序式寻路）。
-- `NavigationRegion2D` / `NavigationRegion3D`：导航网格，编辑器或运行时（含导出项目）烘焙生成；支持动态避障。
-- `NavigationAgent2D` / `NavigationAgent3D`：给目标位置，自动沿网格寻路并输出速度；配合 `NavigationObstacle2D/3D` 做动态避障。
-```gdscript
-# NavigationAgent2D 用法
-@onready var agent: NavigationAgent2D = $NavigationAgent2D
-func _ready() -> void:
-    agent.target_position = some_global_pos
-func _physics_process(delta: float) -> void:
-    velocity = global_position.direction_to(agent.get_next_path_position()) * speed
-    move_and_slide()
-```
-
-### 4.13 网络
-- 低阶：`StreamPeer` + `TCPServer`（TCP）；`PacketPeer` + `UDPServer`（UDP）；`HTTPClient`（低阶 HTTP）；`HTTPRequest`（高阶，用信号 `request_completed`）；开箱即用 HTTPS（捆绑证书）。
-- 高阶多人：UDP + **ENet**（`ENetMultiplayerPeer`）或 WebSocket（`WebSocketMultiplayerPeer`）的多人 API；`multiplayer.peer`、`@rpc` 注解 + `rpc_id()` 远程调用自动复制；支持不可靠/可靠/有序传输；`MultiplayerSpawner` / `MultiplayerSynchronizer` 简化复制；`UPnP` 免端口转发。
-```gdscript
-# 主机
-var peer := ENetMultiplayerPeer.new()
-peer.create_server(port)
-multiplayer.multiplayer_peer = peer
-multiplayer.peer_connected.connect(func(id): print("玩家加入 ", id))
-# 客户端
-var peer := ENetMultiplayerPeer.new()
-peer.create_client("127.0.0.1", port)
-multiplayer.multiplayer_peer = peer
-# RPC
-@rpc("any_peer", "call_local")
-func fire(): ...
-rpc("fire")
-```
-- WebSocket 客户端与服务器全平台可用；WebRTC 客户端与服务器全平台可用。
-
-### 4.14 国际化
-- 完全 Unicode（含表情）；仅 Windows/macOS/Linux 支持加载系统字体，默认作为后备字体显示未支持字符（无需打包大字体）。
-- 字符串存 CSV 或 gettext（`.po`），编辑器可生成 POT/PO；GUI 自动用翻译，代码用 `tr("KEY")`；支持复数形式与翻译上下文；双向排版、文本整形、OpenType 本地化形式；RTL 地区自动 UI 镜像；伪本地化测试。
-- 实现：`Translation` 资源 + `TranslationServer`；`ProjectSettings` 的 `locale/translations`；`tr()` 全项目可用。
-
-### 4.15 窗口与 OS 整合
-- 单进程多独立窗口（`Window` 节点或 `DisplayServer`）；移动/缩放/最小化/最大化；标题与图标；透明叠加窗口 + 多边形鼠标穿透（`window/mouse_passthrough_polygon`）；吸引注意（标题栏闪烁）。
-- 全屏（Windows 默认无边框全屏快速切换，可选独占全屏减输入延迟）；无边框；置顶；忽略焦点；弹出/独占窗口；原生文件对话框（Win/macOS/Linux/Android）；托盘图标（Win/macOS）；macOS 全局菜单与客户端装饰（CSD）。
-- `OS.execute()` 阻塞/非阻塞执行命令（含运行多个项目实例）；协议处理程序打开文件/URL；自定义命令行参数（`OS.get_cmdline_user_args()`）；屏幕阅读器（Win/macOS/Linux）。
-- `--headless` 无头服务器模式（无 GPU/显示服务器也可运行）；`--write-movie` 录屏。
-
-### 4.16 移动端与 XR
-- 触控：`TouchScreenButton`（虚拟摇杆/按钮）；Android/iOS 应用内购（`InAppStore` 插件）；第三方模块广告；Android 画中画。
-- XR：开箱即用 **OpenXR**；桌面 VR 头显（Valve Index、WMR、Quest via Link）；通过插件支持 Android 头显（Meta Quest 1/2/3/Pro、Pico 4、Magic Leap 2、Lynx R1）；Apple visionOS 有限支持（仅平面应用，无沉浸式）；`XROrigin3D` + `XRCamera3D` 场景结构。
-
-### 4.17 GUI 系统
-- 一切控件继承 `Control`；编辑器 UI 本身也是 Control 节点。
-- 常用控件：`Button`、`CheckBox`、`CheckButton`、`RadioButton`、`LineEdit`（单行）、`TextEdit`（多行）、`CodeEdit`（语法高亮/行号）、`PopupMenu` / `OptionButton`（可选搜索栏）、`ScrollBar`、`Label`、`RichTextLabel`（BBCode 富文本 + 动画）、`Tree`（也可做表格）、`ColorPicker`（RGB/HSV/OKHSL + 调色板）、`ProgressBar`、`TextureRect`、`PanelContainer`。
-- 控件可旋转/缩放（`rotation`、`scale`）；拖放支持（`_get_drag_data` / `_can_drop_data` / `_drop_data`）。
-- 布局：锚点（`Anchor`）贴角落/边缘/中心；容器 `Container` 自动布局：`VBoxContainer`/`HBoxContainer`（堆叠）、`GridContainer`（网格）、`FlowContainer`（流式折行）、`MarginContainer`（边距）、`CenterContainer`（居中）、`AspectRatioContainer`（纵横比）、`SplitContainer`（可拖拽分割器）、`TabContainer`、`ScrollContainer`、折叠区块（`CollapsibleContainer`，4.x 新）。
-- 分辨率适配：`canvas_items` 或 `viewport` 拉伸模式（`display/window/stretch/mode`）+ `expand` 纵横比；用锚点/容器适配任意分辨率。
-- 主题：内置主题编辑器；`Theme` 资源；`StyleBoxFlat`（向量程序式：圆角/斜角/阴影/边框/抗锯齿）与 `StyleBoxTexture`（纹理式）；`Control.theme` 或全局主题。
-- 输入回调：`_gui_input(event)`、`focus`/`grab_focus()`；信号 `pressed`、`text_changed`、`item_selected` 等。
-
-### 4.18 动画
-- `AnimationPlayer`：动画化任意属性（可自定义插值）；轨道可调用方法、播放声音、用贝塞尔曲线。
-- `AnimationTree`：混合树（状态机 `AnimationNodeStateMachine`、混合 `BlendSpace2D/3D`、`OneShot`、`TimeScale` 等）。
-- 骨骼：`Skeleton2D`/`Skeleton3D` + 正/逆向运动学（`IK` 约束或 `InverseKinematics` 节点）；布娃娃。
-- 简易补间（不用动画播放器）：`create_tween()`：
-```gdscript
-var tween := create_tween()
-tween.tween_property(sprite, "position", Vector2(100, 0), 0.5).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
-tween.tween_callback(func(): print("完成"))
-```
-
-### 4.19 文件与序列化
-- 场景/资源：文本（可读、版本控制友好）或二进制（大场景更快）。
-- `FileAccess` 读写文本/二进制（可选压缩或加密）；`JSON`（`JSON.parse_string` / `JSON.stringify`）；`ConfigFile`（INI 风格）；`XMLParser`；任何 Godot 数据类型可（反）序列化（含 Vector2/3、Color）。
-- 导出项目中无需导入系统即可加载/保存图像、音频/视频、字体与 ZIP（`Image.load_from_file`、`AudioStreamWAV.load_from_file`、`ZIPReader`/`ZIPPacker`）。
-- 打包：PCK（快速搜索优化的自定义格式）、ZIP 或直接打进可执行文件（单文件分发）；额外 PCK 支持 mod/DLC（`ProjectSettings` 的 `pck` 命令行参数加载）。
-```gdscript
-# 存档示例（ConfigFile）
-var cfg := ConfigFile.new()
-cfg.set_value("player", "hp", 100)
-cfg.save("user://save.cfg")
-var cfg2 := ConfigFile.new()
-cfg2.load("user://save.cfg")
-print(cfg2.get_value("player", "hp", 0))
-```
-
-### 4.20 杂项能力
-- 视频播放：Ogg Theora（`VideoStreamPlayer`）；Movie Maker 模式（`--write-movie out.avi`，同步音频、完美帧同步）。
-- 低层服务器访问：`DisplayServer`、`RenderingServer`、`PhysicsServer3D/2D`、`AudioServer` 等，可绕过场景树开销。
-- 命令行自动化、CI 导出部署、Bash/zsh/fish 补全脚本；`print_rich("[color=red]文本[/color]")` 彩色输出。
-- 编辑器可检测项目使用的功能并生成编译配置 → 更小的自定义导出模板；C++ 模块可静态链接（引擎 C++17，GCC/Clang/MSVC/MinGW 编译，MIT 许可，可复现构建）。
-
+| # | 领域 | 文件 | 一句话 |
+|---|---|---|---|
+| 4.1 | 平台与导出 | `references/4.1-platform-export.md` | 哪些平台能编辑/能导出，C# 与 Web 的限制，命令行导出 |
+| 4.2 | 编辑器能力（AI 常用） | `references/4.2-editor.md` | 远程检查器、热重载、性能分析；哪些操作必须开编辑器 |
+| 4.3 | 2D 图形与工具 | `references/4.3-2d-graphics.md` | 精灵/视差/2D 光照/字体/TileMap/相机/路径 |
+| 4.4 | 2D 物理 | `references/4.4-2d-physics.md` | 物理体选型、碰撞形状、层与掩码、Area2D 信号 |
+| 4.5 | 3D 图形 | `references/4.5-3d-graphics.md` | PBR 光照、阴影、GI（Lightmap/Voxel/SDF）、反射、雾、后期 |
+| 4.6 | 3D 工具与物理 | `references/4.6-3d-physics.md` | 内置网格、CSG、程序式几何、物理体与关节、碰撞形状 |
+| 4.7 | 着色器 | `references/4.7-shaders.md` | 五种 shader_type 与最小示例 |
+| 4.8 | 脚本 | `references/4.8-scripting.md` | GDScript/C#/GDExtension 选型、GDScript 语法样板 |
+| 4.9 | 音频 | `references/4.9-audio.md` | 播放器、总线与效果、复音、程序式音频、TTS/MIDI |
+| 4.10 | 导入 | `references/4.10-import.md` | glTF/FBX/图片/音频导入与重导入 |
+| 4.11 | 输入 | `references/4.11-input.md` | InputMap、键鼠手柄触控、推荐 API |
+| 4.12 | 导航 | `references/4.12-navigation.md` | AStar/Region/Agent、烘焙与动态避障 |
+| 4.13 | 网络 | `references/4.13-networking.md` | TCP/UDP/HTTP/ENet/WebSocket、RPC 与复制 |
+| 4.14 | 国际化 | `references/4.14-i18n.md` | 翻译资源、tr()、RTL 与本地化形式 |
+| 4.15 | 窗口与 OS 整合 | `references/4.15-os-window.md` | 多窗口、全屏、原生对话框、headless |
+| 4.16 | 移动端与 XR | `references/4.16-mobile-xr.md` | 触控、内购、OpenXR 与支持的头显 |
+| 4.17 | GUI 系统 | `references/4.17-gui.md` | Control、容器布局、主题与拉伸适配 |
+| 4.18 | 动画 | `references/4.18-animation.md` | AnimationPlayer/Tree、骨骼、Tween |
+| 4.19 | 文件与序列化 | `references/4.19-files.md` | FileAccess/JSON/ConfigFile、PCK 与 mod |
+| 4.20 | 杂项能力 | `references/4.20-misc.md` | 视频、低层服务器、CI 与自定义模板 |
 ## 5. 完整开发工作流（AI 自主开发）
 
 ### 阶段 0：设计决策

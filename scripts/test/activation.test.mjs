@@ -143,8 +143,11 @@ test('有 skills：注册两个随包技能，并撤销 4 段常驻小节', () =
     assert.equal(typeof skill.source, 'string', '加载路径的校验要求 source 是字符串')
     assert.ok(skill.description.length > 0, 'catalog 依赖 description')
   }
-  assert.ok(registrations[0].content.length > 1000, '工具契约应是完整手册')
-  assert.ok(registrations[1].content.length > 10000, '上游知识包应是完整正文')
+  assert.ok(registrations[0].content.length > 2000, '工具契约要完整（含四条硬规则）')
+  assert.ok(registrations[0].content.length < 4000, '工具契约不该反过来膨胀')
+  // 知识包已拆成「主文件 + references」，主文件只留索引与通用章节。
+  assert.ok(registrations[1].content.length > 8000, '主文件仍要含核心概念、工作流等章节')
+  assert.ok(registrations[1].content.length < 12000, '20 个领域应已移出主文件')
   assert.deepEqual(sections, [], 'skill 接管后不应再有常驻小节')
   assert.equal(dropped.count, 1)
   assert.equal(activation.isGated(), true)
@@ -267,6 +270,28 @@ test('合入的上游技能：来源、许可证、原文都随包保留', async
   const { readFileSync, existsSync } = await import('node:fs')
   assert.ok(existsSync(licenseUrl), '许可证必须随目录一起分发')
   assert.match(readFileSync(licenseUrl, 'utf8'), /Copyright \(c\) 2026 akira399/)
+})
+
+test('20 个领域拆进 references/，主文件只留索引', async () => {
+  const { bundled } = build()
+  const dev = bundled.find((s) => s.name === 'godot-4-development')
+  assert.match(dev.content, /references\/4\.4-2d-physics\.md/, '主文件应给出领域文件路径')
+  assert.match(dev.content, /references\/4\.20-misc\.md/)
+
+  const { readdirSync, readFileSync } = await import('node:fs')
+  const refDir = new URL('../../plugin/skills/godot-4-development/references/', import.meta.url)
+  const files = readdirSync(refDir).filter((f) => f.endsWith('.md')).sort()
+  assert.equal(files.length, 20, '应有 20 个领域文件，实际 ' + files.length)
+
+  let total = 0
+  for (const f of files) {
+    const text = readFileSync(new URL(f, refDir), 'utf8')
+    assert.match(text, /^# 4\.\d+ .+/, f + ' 缺少标题')
+    assert.ok(text.length > 200, f + ' 内容过短（' + text.length + ' 字符）')
+    assert.ok(text.length < 4000, f + ' 单文件过大（' + text.length + ' 字符），应再拆')
+    total += text.length
+  }
+  assert.ok(total > 12000, '领域正文总量不该比拆分前少太多，实际 ' + total)
 })
 
 test('skill 工具本身不可见：门禁必须解除，否则插件变砖', () => {
