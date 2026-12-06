@@ -45,7 +45,7 @@ export function createInteractionTools(defineTool, rt) {
   return [
     defineTool({
       name: 'godot_command',
-      description: 'Send one command to the running game through its interaction server (auto-starts the derivable project when nothing answers, same as godot_run_project). Returns the game response JSON verbatim. For an unfamiliar command run godot_command_spec first: it gives that command\'s actions and parameter keys, and a misspelled or omitted key silently does nothing. eval runs GDScript and returns the value; await_signal registers a listener and returns a token you poll with await_signal_poll - it does not block. Never launch Godot via pwsh/bash (signal 11); use godot_run_project.',
+      description: 'Send one command to the running game through its interaction server (auto-starts the derivable project when nothing answers, same as godot_run_project). Returns the game response JSON verbatim. For an unfamiliar command run godot_command_spec first: it gives that command\'s actions and parameter keys, and a misspelled or omitted key silently does nothing. eval wraps your snippet in `func _run():` and returns its value - write `return expr`, since a bare expression only produces null - and its runtime errors surface only in godot_get_debug_output. In key_press, `key` is a one-frame tap (auto-released); to hold a key use `action` + pressed. await_signal registers a listener and returns a token you poll with await_signal_poll - it does not block. Never launch Godot via pwsh/bash (signal 11); use godot_run_project.',
       required: ['command'],
       properties: {
         command: { type: 'string', enum: COMMANDS, description: 'Command to execute in the game' },
@@ -94,12 +94,21 @@ export function createInteractionTools(defineTool, rt) {
 
     defineTool({
       name: 'godot_command_spec',
-      description: 'Look up one godot_command\'s actions and parameter keys instead of guessing them. Static lookup - no game needed - and it returns only the slice you ask for. No arguments lists every command; command=<name> gives that command\'s actions, top-level keys and enums; add action=<name> for that branch\'s keys.',
+      description: 'Look up godot_command actions and parameter keys instead of guessing them. Static lookup - no game needed - and it returns only the slice you ask for. No arguments lists every command; command=<name> gives that command\'s actions, top-level keys and enums; add action=<name> for that branch\'s keys. Pass commands=[...] to resolve several in ONE call (max 12) instead of one round trip each.',
       properties: {
         command: { type: 'string', description: 'Command name, e.g. get_scene_tree, click, play_animation. Omit to list all commands.' },
         action: { type: 'string', description: 'Action name, for commands that dispatch on `action` (e.g. play_animation with play/stop/pause). Omit for the command-level view.' },
+        commands: { type: 'array', items: { type: 'string' }, description: 'Several command names at once (max 12). Returns { commands: { <name>: { actions, keys } } }.' },
       },
       async execute(args) {
+        const list = Array.isArray(args.commands)
+          ? args.commands.filter((c) => typeof c === 'string' && c.length > 0)
+          : []
+        if (list.length > 0) {
+          const out = {}
+          for (const name of list.slice(0, 12)) out[name] = lookupCommand(name)
+          return { commands: out }
+        }
         return lookupCommand(args.command, args.action)
       },
     }),

@@ -99,3 +99,24 @@ test('工具层超时为游戏侧超时留出回包余量', async () => {
   )
   assert.equal(calls[0].timeoutMs, 23000, '应为 20s 游戏侧超时 + 3s 回包余量')
 })
+
+// ── 命令索引的批量查询 ──────────────────────────────────────────────────────
+// 一轮里查七八个命令就七八个来回，实际会逼调用方去读源码。commands 数组
+// 让一次调用取回多条。
+
+test('godot_command_spec 支持一次查多个命令', () => {
+  const { find } = harness()
+  return find('godot_command_spec').execute({ commands: ['click', 'key_press', 'eval'] }).then((res) => {
+    assert.ok(res.commands, '批量查询返回 commands 映射')
+    assert.deepEqual(Object.keys(res.commands).sort(), ['click', 'eval', 'key_press'])
+    assert.ok(Array.isArray(res.commands.key_press.keys), '每条仍是完整的 spec 切片')
+  })
+})
+
+test('godot_command_spec 单查仍保持原样', () => {
+  const { find } = harness()
+  return find('godot_command_spec').execute({ command: 'environment' }).then((res) => {
+    assert.equal(res.command, 'environment')
+    assert.deepEqual(res.actions.sort(), ['get', 'set'])
+  })
+})

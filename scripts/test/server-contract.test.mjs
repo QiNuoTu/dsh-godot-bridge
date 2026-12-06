@@ -121,6 +121,25 @@ test('I/O 类命令不再把失败折叠成 success', () => {
   assert.match(GD, /"websocket":\s*\n\s*await _cmd_websocket\(params\)/, 'dispatch 必须 await，否则等不到握手结果')
 })
 
+test('eval 编译失败要回传源码与起始行，而不是只给一个错误码', () => {
+  const body = GD.slice(GD.indexOf('func _cmd_eval'), GD.indexOf('func _indent_code'))
+  assert.match(body, /"source_code": script_source/, '要把包装后的源码回传，调用方才能自己数行')
+  assert.match(body, /user_code_start_line/, '要说明用户代码从第几行开始')
+  assert.match(body, /Godot does not expose the parse message/, '如实说明拿不到 parse 消息')
+  assert.match(body, /_mixed_indent/, '要检测空格缩进（最常见原因）')
+  assert.match(body, /unbalanced brackets/, '要有括号/引号排查项')
+  // 运行时 null 必须指路到 debug output，否则调用方以为代码没执行
+  assert.match(body, /runtime error/)
+  assert.match(body, /godot_get_debug_output/)
+})
+
+test('key_press 的 key 模式在回执里自己说明是一帧敲击', () => {
+  const body = GD.slice(GD.indexOf('func _cmd_key_press'), GD.indexOf('func _cmd_mouse_move'))
+  assert.match(body, /one-frame tap/, 'key 会自动松开，回执必须讲清楚')
+  assert.match(body, /Input\.action_press/, '要指向按住键的正确做法')
+  assert.match(body, /auto-release|released automatically/)
+})
+
 test('PARAM_SETS 覆盖 environment 的 get/set 参数，与索引同源', () => {
   const spec = JSON.parse(readFileSync(new URL('../../plugin/command-spec.json', import.meta.url), 'utf8'))
   const entry = spec.commands.environment

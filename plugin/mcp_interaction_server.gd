@@ -722,7 +722,14 @@ func _cmd_key_press(params: Dictionary) -> void:
 			release_event.pressed = false
 			Input.parse_input_event(release_event)
 
-		_send_response({"success": true, "key": key, "pressed": pressed})
+		# key 是「敲一下」：下一帧就松开，所以按住走位这类需求在它上面必然是
+		# 假的（而且静默成功）。回执里直接点出另一条路，别让调用方自己发现。
+		_send_response({
+			"success": true,
+			"key": key,
+			"pressed": pressed,
+			"note": "key is a one-frame tap: it is released automatically on the next frame. To hold a key across frames use action + pressed (Input.action_press / action_release), e.g. {action: \"move_right\", pressed: true} then {action: \"move_right\", pressed: false}.",
+		})
 		return
 
 	_send_response({"error": "Must provide 'key' or 'action' parameter"})
@@ -860,7 +867,28 @@ func _run():
 	script.source_code = script_source
 	var err: int = script.reload()
 	if err != OK:
-		_send_response({"error": "Failed to compile GDScript (error %d). Check syntax." % err})
+		# 只回一个错误码等于没说：ERR_PARSE_ERROR (43) 不指位置。Godot 也没有
+		# 暴露 parse 消息的 API（get_error_line 在 4.x 上不存在），所以把包装后的
+		# 源码、用户代码起始行和最常见的原因按序给出。
+		var start_line: int = _eval_user_start_line(script_source)
+		var causes: PackedStringArray = PackedStringArray()
+		if _mixed_indent(code):
+			causes.append("mixed indentation: your snippet uses both tabs and spaces — use tabs only")
+		causes.append("an identifier that exists in your scene is NOT in scope — eval runs in a detached Node, so use get_tree().root.get_node(\"/root/X\") instead of a bare name or $Path")
+		causes.append("unbalanced brackets or quotes in the snippet")
+		var hint: String = "Godot does not expose the parse message, so check these in order: "
+		for i in causes.size():
+			if i > 0:
+				hint += "; "
+			hint += "(%d) %s" % [i + 1, causes[i]]
+		hint += ". Your code starts at line %d of source_code." % start_line
+		_send_response({
+			"error": "Failed to compile GDScript (error %d)" % err,
+			"error_code": err,
+			"user_code_start_line": start_line,
+			"source_code": script_source,
+			"hint": hint,
+		})
 		return
 
 	var temp_node: Node = Node.new()
@@ -876,9 +904,28 @@ func _run():
 	temp_node.queue_free()
 	var payload: Dictionary = {"success": true, "result": _variant_to_json(result)}
 	if result == null:
-		# 静默的 null 最误导：用户以为 eval 成功但它什么都没算出来。
-		payload["note"] = "The expression evaluated to null. eval runs in a detached Node, so `$Path` and `self` do not refer to your scene; use an absolute lookup such as get_tree().current_scene.get_node(\"Player\")."
+		# 静默的 null 最误导：分不清「本来就算出 null」和「运行时报错被吞了」。
+		payload["note"] = "eval returned null. Either your code evaluated to null on purpose, or it hit a runtime error (null node path, missing property): GDScript errors do not propagate into eval, so the real backtrace is only in godot_get_debug_output. eval also runs in a detached Node — `$Path` and `self` do not refer to your scene; use get_tree().root.get_node(\"...\")."
 	_send_response(payload)
+
+
+## 用户片段在包装后源码里的起始行（1-based），用于对照 source_code。
+func _eval_user_start_line(source: String) -> int:
+	var lines: PackedStringArray = source.split("\n")
+	for i in lines.size():
+		if lines[i].begins_with("func _run():"):
+			return i + 2
+	return 0
+
+
+## 用户片段是否带空格缩进。包装时每行都会加一个 tab（见 _indent_code），所以
+## 只要片段里有一行以空格开头，就必然变成 tab + 空格混用——GDScript 不允许，
+## 这是 eval 最常见的编译失败原因（贴进来的 Python 风格代码就是这样）。
+func _mixed_indent(code: String) -> bool:
+	for line in code.split("\n"):
+		if line.begins_with(" "):
+			return true
+	return false
 
 
 func _indent_code(code: String) -> String:
