@@ -243,9 +243,9 @@ export function createRuntime(ctx, config, opts) {
       error: 'bridge timeout',
       diagnosis: 'debugger-trap',
       command: String(command),
-      debuggerTrace: parseDebuggerTrace(text),
+      debugger_trace: parseDebuggerTrace(text),
       quit_written: wroteQuit,
-      next: 'The instance entered the local debugger (a script error) and was stopped; the stack is in debuggerTrace. Restart without debug:true, or run code with godot_run_headless --script.',
+      next: 'The instance entered the local debugger (a script error) and was stopped; the stack is in debugger_trace. Restart without debug:true, or run code with godot_run_headless --script.',
     }
   }
 
@@ -325,7 +325,7 @@ export function createRuntime(ctx, config, opts) {
       if (handle.collected && handle.collected.stderr) scriptErrorText += handle.collected.stderr.readFrom(0).text || ''
     } catch (e) {}
     const scriptErrorHint = /SCRIPT ERROR/.test(scriptErrorText)
-      ? 'A SCRIPT ERROR was captured: read it here first (file and line are included). Only if you need the multi-frame stack, restart with debug:true (diagnostic mode: eval is disabled, and the run ends with a debuggerTrace).'
+      ? 'A SCRIPT ERROR was captured: read it here first (file and line are included). Only if you need the multi-frame stack, restart with debug:true (diagnostic mode: eval is disabled, and the run ends with a debugger_trace).'
       : null
     const watchResult = debuggerWatch === null
       ? null
@@ -333,14 +333,14 @@ export function createRuntime(ctx, config, opts) {
           const classified = classifyDebuggerExit({ exited: debuggerWatch.exited, exitCode: debuggerWatch.exitCode, killed: debuggerWatch.killed })
           return {
             diagnosis: classified.diagnosis,
-            exitCode: classified.exitCode,
+            exit_code: classified.exitCode,
             crash: classified.crash,
             killed: classified.killed,
-            debuggerTrace: debuggerWatch.trace,
+            debugger_trace: debuggerWatch.trace,
             next:
               classified.diagnosis === 'debugger-quit'
-                ? 'The local debugger exited cleanly (exit 0). The script error is in debuggerTrace; fix it and restart without debug:true, or run code with godot_run_headless --script.'
-                : 'The instance did not exit cleanly after quit (exit ' + String(classified.exitCode) + (classified.crash ? ', access violation / crash' : ', killed') + '). The script error is in debuggerTrace; fix it and restart without debug:true, and run code with godot_run_headless --script because eval is disabled in diagnostic mode.',
+                ? 'The local debugger exited cleanly (exit 0). The script error is in debugger_trace; fix it and restart without debug:true, or run code with godot_run_headless --script.'
+                : 'The instance did not exit cleanly after quit (exit ' + String(classified.exitCode) + (classified.crash ? ', access violation / crash' : ', killed') + '). The script error is in debugger_trace; fix it and restart without debug:true, and run code with godot_run_headless --script because eval is disabled in diagnostic mode.',
             debugger: { quit_written: debuggerWatch.wroteQuit, input: debuggerWatch.quitInput, killed: classified.killed },
           }
         })()
@@ -364,7 +364,7 @@ export function createRuntime(ctx, config, opts) {
       note: ready && debuggerWatch === null
         ? 'Game interaction server reachable on 127.0.0.1:' + port
         : watchResult !== null
-          ? 'The instance entered the local debugger (diagnostic mode); it was stopped and the trace is in debuggerTrace.'
+          ? 'The instance entered the local debugger (diagnostic mode); it was stopped and the trace is in debugger_trace.'
           : (diagnosis
             ? diagnosis.hint
             : 'Game process started but the interaction server did not answer in time; call godot_get_debug_output to diagnose'),
@@ -874,6 +874,52 @@ export function createRuntime(ctx, config, opts) {
     return null
   }
 
+  // 真实引擎版本（只取 major.minor）。create_project 用它写 config/features，
+  // 而不是硬编码一个必然过期的 "4.7"：写错的版本号会让 Godot 把新工程当成
+  // 旧版本工程处理（迁移提示 / 渲染器默认值全错）。取不到就返回 null，调用方
+  // 此时整行省略 features，交给 Godot 自己补——宁缺毋滥。
+  //
+  // `--version` 只走引擎启动早期，不加载项目、不写 user://，因此不受文件沙箱
+  // 影响；实测 ~150 ms，按 exe 路径缓存，一个会话只付一次。
+  let engineVersionCache = { exe: null, value: null }
+  async function getEngineVersion(godotExe, cwd, signal) {
+    if (!godotExe) return null
+    if (engineVersionCache.exe === godotExe && engineVersionCache.value !== null) {
+      return engineVersionCache.value
+    }
+    let handle
+    try {
+      handle = subprocess.spawn({
+        argv: [godotExe, '--version'],
+        cwd: cwd || '.',
+        stdio: {
+          stdin: 'ignore',
+          stdout: { collect: { maxBytes: 65536 } },
+          stderr: { collect: { maxBytes: 65536 } },
+        },
+        graceMs: 3000,
+        signal: signal,
+      })
+      await handle.done
+    } catch (e) {
+      return null
+    }
+    let text = ''
+    try {
+      if (handle.collected && handle.collected.stdout) text = handle.collected.stdout.readFrom(0).text || ''
+      if (!/\d+\.\d+/.test(text) && handle.collected && handle.collected.stderr) {
+        text = handle.collected.stderr.readFrom(0).text || ''
+      }
+    } catch (e) {
+      return null
+    }
+    const m = String(text).match(/(\d+)\.(\d+)/)
+    if (!m) return null
+    const value = m[1] + '.' + m[2]
+    engineVersionCache = { exe: godotExe, value: value }
+    return value
+  }
+
   async function getWorkspaceRoot(exec) {
     try {
       const policy = ctx.sandboxPolicy
@@ -989,6 +1035,7 @@ export function createRuntime(ctx, config, opts) {
     ensureInteractionAutoload,
     // 环境
     resolveGodotPath,
+    getEngineVersion,
     getWorkspaceRoot,
     diagnoseCrash,
     // 激活：skill 接管后撤销常驻小节（由 activation.mjs 调用）

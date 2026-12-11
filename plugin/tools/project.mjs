@@ -16,9 +16,11 @@
 import { PROJECT_OP_KEYS, PROJECT_OPS } from '../lib/constants.mjs'
 import { GODOT_PATH_GUIDANCE } from '../lib/constants.mjs'
 import {
+  findProjectFileDefects,
   getSection,
   inputEventObject,
   keyToGodotKeycode,
+  normalizeFeatures,
   removeSectionKey,
   serializeGodotValue,
   setSectionKey,
@@ -46,6 +48,28 @@ function pickParams(operation, raw) {
 }
 
 /**
+ * 写 project.godot 之前的一致性闸门。
+ *
+ * 只在**原文件本来是干净的**时候才拦：原文件已经有问题（手写的多行值、历史遗留）
+ * 时继续放行，否则工具会在一个本来就坏的文件上彻底失去作用，比写坏更烦人。
+ *
+ * @param {string} before 读取到的原内容
+ * @param {string} next   打算写入的内容
+ * @returns {{error: string, defects: Array}|null}
+ */
+function projectGodotWriteGuard(before, next) {
+  if (findProjectFileDefects(before).length > 0) return null
+  const defects = findProjectFileDefects(next)
+  if (defects.length === 0) return null
+  const first = defects[0]
+  return {
+    error: 'refusing to write project.godot: line ' + first.line + ' - ' + first.reason
+      + ' (nothing was written; Godot would abandon the whole file)',
+    defects: defects,
+  }
+}
+
+/**
  * @param {Function} defineTool 由 makeDefineTool(rt) 生成
  * @param {object}   rt         createRuntime() 的能力集合
  * @returns {Array}  官方工具定义数组
@@ -59,7 +83,7 @@ export function createProjectTools(defineTool, rt) {
   return [
     defineTool({
       name: 'godot_project_op',
-      description: 'One entry point for Godot project-file work; `operation` selects the branch and `params` carries that branch\'s keys (unknown keys are rejected, not ignored). create_project {project_name, dotnet?, features?} scaffolds a new project. create_script {script_path, extends?, class_name?, methods?, source?} writes a GDScript file from a template or explicit source. set_setting {section, key, value, value_type?} writes one project.godot key, creating the section when missing; value_type is auto|raw|string|bool|int|float|string_array|vector2i. manage_autoloads {action: list|add|remove, name?, script_path?, enabled?} edits autoload singletons. manage_input_map {action: list|add|remove, action_name?, key?, keycode?, deadzone?} edits input actions using Godot 4 physical_keycode. manage_export_presets {action: list|add|remove, name?, platform?, runnable?} edits export_presets.cfg. export {preset_name, output_path, debug?, godot_path?} runs the headless export.',
+      description: 'One entry point for Godot project-file work; `operation` selects the branch and `params` carries that branch\'s keys (unknown keys are rejected, not ignored). create_project {project_name, dotnet?, features?} scaffolds a new project; features accepts an array, a comma string or a raw PackedStringArray(...) and always lands as a valid non-empty value (the engine version is read from the real Godot binary, never hardcoded). create_script {script_path, extends?, class_name?, methods?, source?} writes a GDScript file from a template or explicit source. Every project.godot write is checked first and refused if Godot could not parse it. set_setting {section, key, value, value_type?} writes one project.godot key, creating the section when missing; value_type is auto|raw|string|bool|int|float|string_array|vector2i. manage_autoloads {action: list|add|remove, name?, script_path?, enabled?} edits autoload singletons. manage_input_map {action: list|add|remove, action_name?, key?, keycode?, deadzone?} edits input actions using Godot 4 physical_keycode. manage_export_presets {action: list|add|remove, name?, platform?, runnable?} edits export_presets.cfg. export {preset_name, output_path, debug?, godot_path?} runs the headless export.',
       required: ['operation'],
       properties: {
         operation: { type: 'string', enum: PROJECT_OPS, description: 'Branch to run' },
@@ -97,17 +121,44 @@ export function createProjectTools(defineTool, rt) {
   // ── create_project ───────────────────────────────────────────────────────
   async function createProject(args, p, exec) {
     const projectPath = String(args.project_path || '')
-    const projectName = String(p.project_name || '')
+    const projectName = String(p.project_name || '').trim()
     if (!projectPath || !projectName) return { error: 'project_path and project_name are required' }
     await rt.getWorkspaceRoot(exec) // prime sessionWorkspace for the fs sandbox policy
     await rt.ensureDir(projectPath)
     const existing = await rt.readProjectFile(projectPath, 'project.godot')
     if (existing !== null) return { error: 'project.godot already exists at ' + projectPath }
     const isDotnet = p.dotnet === true
-    const features = p.features || (isDotnet ? 'PackedStringArray("4.7", "C#")' : 'PackedStringArray("4.7")')
+
+    // config/features 必须是一个**合法的非空**值：Godot 解析到空值会放弃整个
+    // project.godot（不是只丢这一行），于是 application / autoload / input 全部
+    // 消失，后续所有校验都变成"Identifier not declared"。版本号也不再硬编码
+    // "4.7"，而是取自真实引擎；取不到就整行省略，让 Godot 自己补。
+    let engineVersion = null
+    try {
+      const gp = await rt.resolveGodotPath()
+      if (gp && typeof rt.getEngineVersion === 'function') {
+        engineVersion = await rt.getEngineVersion(gp, projectPath, exec.signal)
+      }
+    } catch (e) {}
+    const features = normalizeFeatures(p.features, { version: engineVersion, dotnet: isDotnet })
+
     const asm = projectName.replace(/[^A-Za-z0-9_]/g, '_').replace(/^[0-9]/, '_')
-    let content = '; Engine configuration file.\n; Generated by godot-bridge.\n\nconfig_version=5\n\n[application]\n\nconfig/name="' + projectName + '"\nconfig/features=' + features + '\n'
-    if (isDotnet) content += '\n[dotnet]\n\nproject/assembly_name="' + asm + '"\n'
+    let content = '; Engine configuration file.\n; Generated by godot-bridge.\n\nconfig_version=5\n\n[application]\n\nconfig/name=' + JSON.stringify(projectName) + '\n'
+    if (features.value !== null) content += 'config/features=' + features.value + '\n'
+    if (isDotnet) content += '\n[dotnet]\n\nproject/assembly_name=' + JSON.stringify(asm) + '\n'
+
+    // 落盘前的最后一道闸：写出一个 Godot 打不开的 project.godot，比写失败更糟
+    // ——它会让后续每一次 set_setting / autoload / validate 都给出误导性的错误。
+    const defects = findProjectFileDefects(content)
+    if (defects.length > 0) {
+      const first = defects[0]
+      return {
+        error: 'refusing to write project.godot: line ' + first.line + ' - ' + first.reason
+          + ' (generated file would not parse; nothing was written)',
+        defects: defects,
+      }
+    }
+
     try {
       await rt.writeProjectFile(projectPath, 'project.godot', content)
       if (isDotnet) {
@@ -117,7 +168,15 @@ export function createProjectTools(defineTool, rt) {
     } catch (e) {
       return { error: 'write failed: ' + String((e && e.message) || e) }
     }
-    return { success: true, project_path: projectPath, project_name: projectName, dotnet: isDotnet }
+    return {
+      success: true,
+      project_path: projectPath,
+      project_name: projectName,
+      dotnet: isDotnet,
+      engine_version: engineVersion,
+      features: features.value,
+      ...(features.notes.length > 0 ? { notes: features.notes } : {}),
+    }
   }
 
   // ── create_script ────────────────────────────────────────────────────────
@@ -166,6 +225,8 @@ export function createProjectTools(defineTool, rt) {
     const type = p.value_type === 'auto' ? undefined : p.value_type
     const line = serializeGodotValue(parsedValue, type)
     const next = setSectionKey(content, p.section, p.key, line)
+    const blocked = projectGodotWriteGuard(content, next)
+    if (blocked) return blocked
     try {
       await rt.writeProjectFile(projectPath, 'project.godot', next)
     } catch (e) {
@@ -193,6 +254,8 @@ export function createProjectTools(defineTool, rt) {
       const star = p.enabled === false ? '' : '*'
       const value = '"' + star + String(p.script_path) + '"'
       const next = setSectionKey(content, 'autoload', p.name, value)
+      const blocked = projectGodotWriteGuard(content, next)
+      if (blocked) return blocked
       try {
         await rt.writeProjectFile(projectPath, 'project.godot', next)
       } catch (e) {
@@ -251,6 +314,8 @@ export function createProjectTools(defineTool, rt) {
         next = setSectionKey(content, 'input', p.action_name,
           '{"deadzone": ' + deadzone + ', "events": [' + evt + ']}')
       }
+      const blocked = projectGodotWriteGuard(content, next)
+      if (blocked) return blocked
       try {
         await rt.writeProjectFile(projectPath, 'project.godot', next)
       } catch (e) {

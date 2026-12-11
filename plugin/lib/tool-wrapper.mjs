@@ -5,14 +5,14 @@
  * 的逐属性 map（`{ prop: { ..., required: true } }`），交给
  * @deepseek-ai/dsh-tools 的 defineTool 生成注册就绪的定义。
  *
- * 这层同时承担两件横切关注点，因此所有工具自动获得、无需各自重复：
- *   1. lossless-JSON 清洗（sanitizeLossless）
+ * 这层同时承担三件横切关注点，因此所有工具自动获得、无需各自重复：
+ *   1. lossless-JSON 规范化 + **把改动回报给模型**（normalizeResult）
  *   2. 运行时工具的公共前置检查（ensureGameService）
  *   3. 异常兜底：任何工具抛错都变成 { error } 返回，不炸整个插件
  */
 
 import { defineTool as defineToolOfficial } from '@deepseek-ai/dsh-tools'
-import { sanitizeLossless } from './json.mjs'
+import { normalizeResult } from './json.mjs'
 
 /**
  * 用给定运行时能力构造 defineTool。
@@ -36,7 +36,7 @@ export function makeDefineTool(rt) {
       output: {
         schema: { type: 'object', additionalProperties: true },
         render: function (_args, value) {
-          return [{ type: 'text', text: JSON.stringify(value) }]
+          return [{ type: 'text', text: JSON.stringify(normalizeResult(value)) }]
         },
       },
     }
@@ -48,8 +48,8 @@ export function makeDefineTool(rt) {
       def.execute = async function (args, exec) {
         try {
           const guard = await rt.ensureGameService(args, exec)
-          if (guard && guard.error) return sanitizeLossless(guard)
-          return sanitizeLossless(await opt.execute(args, exec))
+          if (guard && guard.error) return normalizeResult(guard)
+          return normalizeResult(await opt.execute(args, exec))
         } catch (e) {
           return { error: String((e && e.message) || e) }
         }
@@ -57,7 +57,7 @@ export function makeDefineTool(rt) {
     } else {
       def.execute = async function (args, exec) {
         try {
-          return sanitizeLossless(await opt.execute(args, exec))
+          return normalizeResult(await opt.execute(args, exec))
         } catch (e) {
           return { error: String((e && e.message) || e) }
         }

@@ -1,6 +1,6 @@
 {
   "name": "dsh-godot-bridge",
-  "version": "0.1.16",
+  "version": "0.1.17",
   "description": "DSH 插件：Godot 4.x 全栈游戏开发。12 个工具通过 TCP 交互服务器驱动运行中的引擎——可自行在后台拉起实例、接管已在跑的、只停自己起的；覆盖场景检视、场景搭建、输入注入、截图、eval、无头运行、项目文件编辑与导出。随包提供工具契约与全栈开发知识两个按需加载技能。",
   "license": "MIT",
   "keywords": [
@@ -29,7 +29,7 @@
   ],
   "scripts": {
     "check": "node scripts/check-plugin-contract.mjs",
-    "test": "node --test scripts/test/eval-guard.test.mjs scripts/test/await-signal.test.mjs scripts/test/activation.test.mjs scripts/test/command-spec.test.mjs scripts/test/project-op.test.mjs scripts/test/server-contract.test.mjs scripts/test/bridge.test.mjs scripts/test/tool-args.test.mjs",
+    "test": "node --test scripts/test/eval-guard.test.mjs scripts/test/await-signal.test.mjs scripts/test/activation.test.mjs scripts/test/command-spec.test.mjs scripts/test/project-op.test.mjs scripts/test/project-create.test.mjs scripts/test/json-lossless.test.mjs scripts/test/validate-report.test.mjs scripts/test/server-contract.test.mjs scripts/test/bridge.test.mjs scripts/test/tool-args.test.mjs",
     "docs:params": "node scripts/gen-command-params.mjs"
   },
   "peerDependencies": {

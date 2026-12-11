@@ -2,7 +2,7 @@
 
 # dsh-godot-bridge
 
-[![version](https://img.shields.io/badge/version-0.1.16-58a6ff?style=flat-square)](https://github.com/QiNuoTu/dsh-godot-bridge/releases)
+[![version](https://img.shields.io/badge/version-0.1.17-58a6ff?style=flat-square)](https://github.com/QiNuoTu/dsh-godot-bridge/releases)
 [![DSH](https://img.shields.io/badge/DSH-0.2.2%20~%200.3.0-1f6feb?style=flat-square)](https://github.com/deepseek-ai/deepseek-harness)
 [![Godot](https://img.shields.io/badge/Godot-4.x-478cbf?style=flat-square&logo=godotengine&logoColor=white)](https://godotengine.org)
 [![license](https://img.shields.io/badge/license-MIT-3fb950?style=flat-square)](LICENSE)
@@ -143,6 +143,20 @@ One cross-process detail: a headless instance prints `McpInteractionServer: Stop
 | The spec had keys but no semantics | `## @note` above a command function now ships with the index: `godot_command_spec` returns `notes`, and `parameters.md` gains a "semantic notes" section |
 
 The first six are "documented contract vs actual behavior"; the next three are the same root cause on the I/O side — **failure folded into success**. The last one is the reverse: **a success receipt folded into a failure** — the server had already answered with `status_code 0` and a reason, but the client matched the word "timeout" in the error text and overwrote it with a "bridge is stuck" diagnosis, dropping `request_result` and `hint`.
+
+### Round two: the file that Godot refused to parse, the false pass, and "results must be lossless JSON"
+
+Four issues found on a real project. The first two are one causal chain:
+
+| Problem | Fix |
+|---|---|
+| `create_project` wrote `config/features=` with an empty value, and Godot abandoned the whole file | `features` now accepts an array, a comma string or a raw `PackedStringArray(...)` and always normalizes to a non-empty value; the version is read from the real engine (`godot --version`) instead of a hardcoded `"4.7"`, and the line is omitted when detection fails; every write is statically checked and **refused** if Godot could not parse the result |
+| Fallout: `godot_validate_script` reported every autoload reference as `Identifier "Game" not declared`, hiding the real error (Variant inference) | An empty value makes Godot drop the **entire** project.godot, so autoloads do not exist and those errors are cascades. The report now carries `project_file_error` + `cascading: true` and says "fix project.godot first — these are not N script bugs" |
+| Validation only understood `SCRIPT ERROR:`, so an unopenable/unloadable target returned `valid: true` | Parsing moved into `lib/validate-report.mjs`: prefix-less failures (`Attempt to open script`, `Failed loading resource`) now fail with `load_error`, and engine noise that survives a clean compile lands in `engine_errors` instead of a fake all-green |
+| Result field names drifted: `exit_code` vs `exitCode`, so reading the other one returns `undefined` | Every result leaves through one snake_case normalizer; internal `exitCode` / `debuggerTrace` are caught by `FIELD_ALIASES` and can no longer leak |
+| `run_code` failing with `code run failed (invalid-output): program completion must be lossless JSON` | Results are now normalized to lossless JSON (`undefined`, `NaN`, `Infinity`, `-0`, `Map`, `Set`, `Date`, class instances, cycles), and when anything was changed the result carries `json_formatted` explaining what was fixed and what to return next time. Clean results get no extra field |
+
+Verified against a real Godot **4.8.stable**: an empty `config/features=`, a freshly generated project, Variant inference, a syntax error and a missing target — five inputs, each compared line by line with the raw engine output. The suite grew from 90 to 117 tests (`project-create`, `json-lossless`, `validate-report`; fixtures taken from real engine output).
 
 ### Not covered
 

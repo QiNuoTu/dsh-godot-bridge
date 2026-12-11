@@ -80,7 +80,7 @@ export function parseDebuggerTrace(text) {
 export function debuggerNote(debugEnabled) {
   if (debugEnabled !== true) return null
   return {
-    warning: 'This instance runs with the local debugger (-d): eval is disabled, and a script error ends this run with a debuggerTrace.',
+    warning: 'This instance runs with the local debugger (-d): eval is disabled, and a script error ends this run with a debugger_trace.',
     next: 'Use godot_run_headless --script to run code; restart without debug:true for interactive eval.',
   }
 }

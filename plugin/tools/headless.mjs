@@ -18,6 +18,7 @@ import {
   setSectionKey,
 } from '../lib/godot-format.mjs'
 import { engineWriter, godot, setGodot } from '../lib/state.mjs'
+import { clipText, parseValidateReport } from '../lib/validate-report.mjs'
 
 /**
  * @param {Function} defineTool 由 makeDefineTool(rt) 生成
@@ -141,7 +142,7 @@ export function createHeadlessTools(defineTool, rt) {
 
     defineTool({
       name: 'godot_validate_script',
-      description: 'Headlessly compile-check one GDScript file: `godot --headless --path <project> --script validate_script.gd <res://path>`. Returns { valid, script_path, error_count, errors: [{message, file, line}] }.',
+      description: 'Headlessly compile-check one GDScript file: `godot --headless --path <project> --script validate_script.gd <res://path>`. Returns { valid, script_path, error_count, errors: [{message, file, line}] }, plus project_file_error when project.godot itself did not parse (that failure makes every autoload identifier look undeclared - cascading:true) and engine_errors for engine-level noise. This is a first sieve, not proof: a clean result does not cover runtime type/Variant errors, so run the code with godot_run_headless before trusting it.',
       required: ['script_path'],
       properties: {
         script_path: { type: 'string', description: 'GDScript path relative to project, e.g. scripts/player.gd' },
@@ -162,29 +163,22 @@ export function createHeadlessTools(defineTool, rt) {
         const res = await rt.runHeadless(gp, projectPath, vs, ['res://' + scriptPath.replace(/^res:\/\//, '')], exec.signal)
         if (res.spawnError) return { error: 'headless spawn failed: ' + res.spawnError }
         const diagnosis = rt.diagnoseCrash(res.out, res.err)
-        const errors = []
-        const lines = (res.err || '').split(/\r?\n/)
-        const locRe = /\((res:\/\/.+):(\d+)\)/
-        for (let i = 0; i < lines.length; i++) {
-          const m = lines[i].match(/SCRIPT ERROR:\s*(.+?)\s*$/)
-          if (!m) continue
-          const message = m[1].replace(/^Parse Error:\s*/, '')
-          let file = null
-          let line = null
-          for (const j of [i + 1, i]) {
-            if (j >= lines.length) continue
-            const loc = lines[j].match(locRe)
-            if (loc) { file = loc[1]; line = parseInt(loc[2], 10); break }
-          }
-          errors.push({ message: message, file: file, line: line })
+        // 解析全部交给纯函数层：它认识"工程文件损坏 → 一整串 Identifier not declared"
+        // 这种级联，也认识没有 SCRIPT ERROR 前缀的加载失败（后者曾经假通过）。
+        const report = parseValidateReport({
+          stderr: res.err,
+          stdout: res.out,
+          exitCode: res.exitCode,
+          script_path: scriptPath,
+        })
+        let exitCode = null
+        if (typeof res.exitCode === 'number' && Number.isFinite(res.exitCode)) {
+          exitCode = Object.is(res.exitCode, -0) ? 0 : res.exitCode
         }
         return {
-          valid: errors.length === 0,
-          script_path: scriptPath,
-          error_count: errors.length,
-          errors: errors,
-          exit_code: res.exitCode,
-          stderr: res.err,
+          ...report,
+          exit_code: exitCode,
+          stderr: clipText(res.err),
           ...(diagnosis || {}),
         }
       },

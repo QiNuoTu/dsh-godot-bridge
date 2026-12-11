@@ -69,11 +69,11 @@ test('diagnostic mode returns the eval-disabled warning and a next step', () => 
   assert.equal(debuggerNote(false), null)
   // 这些短语守的是「模型能否从工具描述里认出诊断模式」——精简描述时只允许
   // 改措辞，不允许丢掉这三件事：默认无调试器、诊断模式下 eval 被拒、脚本
-  // 报错会给 debuggerTrace 而不是挂住。
+  // 报错会给 debugger_trace 而不是挂住。
   assert.match(BRIDGE, /no local debugger by default/)
   assert.match(BRIDGE, /DIAGNOSTIC only: the debugger is attached/)
   assert.match(BRIDGE, /eval is refused/)
-  assert.match(BRIDGE, /debuggerTrace/)
+  assert.match(BRIDGE, /debugger_trace/)
   assert.match(BRIDGE, /Default false/)
 })
 
@@ -81,7 +81,7 @@ test('the always-on rule explains eval is unavailable in diagnostic mode', () =>
   assert.match(BRIDGE, /godot-bridge:debug-eval/)
   assert.match(BRIDGE, /eval is refused/)
   assert.match(BRIDGE, /godot_run_headless --script/)
-  assert.match(BRIDGE, /debuggerTrace/)
+  assert.match(BRIDGE, /debugger_trace/)
 })
 
 test('a debug> prompt or Debugger Break is a trap; ordinary output is not', () => {
@@ -182,7 +182,7 @@ test('eval refusals and debugger results carry a next step; SCRIPT ERROR carries
   assert.match(BRIDGE, /resp\.diagnosis === 'debugger-trap'/)
   assert.match(BRIDGE, /resp\.next = 'eval is disabled/)
   assert.match(BRIDGE, /classifyDebuggerExit\(\{ exited: debuggerWatch\.exited/)
-  assert.match(BRIDGE, /debuggerTrace: debuggerWatch\.trace/)
+  assert.match(BRIDGE, /debugger_trace: debuggerWatch\.trace/)
   assert.match(BRIDGE, /scriptErrorHint/)
   assert.match(BRIDGE, /restart with debug:true/)
 })

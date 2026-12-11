@@ -2,7 +2,7 @@
 
 # dsh-godot-bridge
 
-[![version](https://img.shields.io/badge/version-0.1.16-58a6ff?style=flat-square)](https://github.com/QiNuoTu/dsh-godot-bridge/releases)
+[![version](https://img.shields.io/badge/version-0.1.17-58a6ff?style=flat-square)](https://github.com/QiNuoTu/dsh-godot-bridge/releases)
 [![DSH](https://img.shields.io/badge/DSH-0.2.2%20~%200.3.0-1f6feb?style=flat-square)](https://github.com/deepseek-ai/deepseek-harness)
 [![Godot](https://img.shields.io/badge/Godot-4.x-478cbf?style=flat-square&logo=godotengine&logoColor=white)](https://godotengine.org)
 [![license](https://img.shields.io/badge/license-MIT-3fb950?style=flat-square)](LICENSE)
@@ -143,6 +143,20 @@ dsh plugin --profile web add github:QiNuoTu/dsh-godot-bridge
 | spec 只有键名，语义约定看不到 | 命令函数上方的 `## @note` 随索引发布：`godot_command_spec` 返回 `notes`，`parameters.md` 多一节「语义约定」 |
 
 前六条是"参数与文档不一致"，后三条是同一个病根的 I/O 版本：**失败被折叠进成功**。最后一条相反——**成功回包被折叠成失败**：服务端已经明确回了 `status_code 0` 和原因，客户端却按错误文本里的 "timeout" 把它当成桥卡死，把 `request_result` / `hint` 全丢了。
+
+### 第二轮：写文件的坑、假通过的结果、以及"结果必须是 lossless JSON"
+
+这一轮的四个问题是在真实项目上踩出来的，其中前两个是**同一条因果链**：
+
+| 问题 | 修复 |
+|---|---|
+| `create_project` 写出的 `project.godot` 里 `config/features=` 是空的，Godot 直接放弃整个文件 | `features` 接受数组 / 逗号串 / 原始 `PackedStringArray(...)`，永远归一成非空值；版本号不再硬编码 `"4.7"`，取自真实引擎（`godot --version`，探测失败就整行省略，交给 Godot 自己补）；落盘前跑静态检查，写不出能被解析的文件就**拒绝写** |
+| 空 `config/features=` 的连锁反应：`godot_validate_script` 把每条 autoload 引用都报成 `Identifier "Game" not declared`，真正的问题（Variant 推断）反而被掩掉 | `Godot` 解析到空值会丢掉**整个** project.godot——autoload 压根不存在，所以那些"未声明"全是级联。校验层现在识别 `Error parsing '...project.godot' at line N`，返回 `project_file_error` + `cascading: true` + 一句"先修工程文件，上面这些不是 N 个脚本 bug" |
+| 校验只认 `SCRIPT ERROR:` 前缀，目标文件打不开 / 加载失败时返回 `valid: true` | 解析层独立成 `lib/validate-report.mjs`：识别 `Attempt to open script` / `Failed loading resource` 等无前缀失败，判 `valid: false` 并给 `load_error`；能编译但引擎另有错误时给 `engine_errors`，不再假装全绿 |
+| 回执字段命名不统一：`exit_code` 与 `exitCode` 混着来，按另一个读拿到 `undefined` | 结果出口统一 snake_case；内部 `exitCode` / `debuggerTrace` 由 `FIELD_ALIASES` 兜住，不会再漏到回执里 |
+| `run_code` 报 `code run failed (invalid-output): program completion must be lossless JSON` | 结果出口加一道 lossless 规范化：`undefined` / `NaN` / `Infinity` / `-0` / `Map` / `Set` / `Date` / 类实例 / 循环引用全部转成合法 JSON；**真的改过**就回一个 `json_formatted`，说明改了什么、下次该怎么写（干净的结果不加字段，不制造每轮噪音） |
+
+验证方式：本机 Godot **4.8.stable** 实跑。空 `config/features=` 的工程、新生成的工程、Variant 推断、语法错误、目标文件不存在五种输入各跑一遍，解析结果与引擎原始输出逐条对上；测试套件从 90 条增到 117 条（新增 `project-create` / `json-lossless` / `validate-report` 三组，fixture 全部取自真实引擎输出）。
 
 ### 未覆盖
 

@@ -358,7 +358,7 @@ test('agent 销毁后标记释放：新 agent 不会被旧状态带过门禁', (
 
 test('skill 正文覆盖四条约束，且不替作者向用户喊话', () => {
   const text = SKILL.content
-  for (const needle of ['signal 11', 'godot_set_engine_path', 'debuggerTrace', 'taskkill']) {
+  for (const needle of ['signal 11', 'godot_set_engine_path', 'debugger_trace', 'taskkill']) {
     assert.ok(text.includes(needle), `正文缺关键约束: ${needle}`)
   }
   assert.ok(!/update is available|new version|changelog/i.test(text), '正文不应替作者向用户喊话')
