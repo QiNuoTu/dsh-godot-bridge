@@ -142,7 +142,7 @@ export function createHeadlessTools(defineTool, rt) {
 
     defineTool({
       name: 'godot_validate_script',
-      description: 'Headlessly compile-check one GDScript file: `godot --headless --path <project> --script validate_script.gd <res://path>`. Returns { valid, script_path, error_count, errors: [{message, file, line}] }, plus project_file_error when project.godot itself did not parse (that failure makes every autoload identifier look undeclared - cascading:true) and engine_errors for engine-level noise. This is a first sieve, not proof: a clean result does not cover runtime type/Variant errors, so run the code with godot_run_headless before trusting it.',
+      description: 'Compile-check one GDScript file the way the engine does, with project autoloads visible: `godot --headless --path <project> --script validate_script.gd <res://path>`. It catches what a compile pass can catch - parse errors, unresolved identifiers, typed-assignment mistakes, Variant-inference warnings that are promoted to errors, and broken extends/preload paths. It compiles without running, so failures that need a live scene tree (null instance, wrong node path, bad signal arguments, wrong Variant at runtime) are not in scope - use godot_run_headless --script for those. Returns { valid, script_path, error_count, errors: [{message, file, line}] }, plus project_file_error when project.godot itself failed to parse (that alone makes every autoload identifier look undeclared - cascading:true) and engine_errors for engine-level noise.',
       required: ['script_path'],
       properties: {
         script_path: { type: 'string', description: 'GDScript path relative to project, e.g. scripts/player.gd' },

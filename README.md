@@ -2,7 +2,7 @@
 
 # dsh-godot-bridge
 
-[![version](https://img.shields.io/badge/version-0.1.17-58a6ff?style=flat-square)](https://github.com/QiNuoTu/dsh-godot-bridge/releases)
+[![version](https://img.shields.io/badge/version-0.1.18-58a6ff?style=flat-square)](https://github.com/QiNuoTu/dsh-godot-bridge/releases)
 [![DSH](https://img.shields.io/badge/DSH-0.2.2%20~%200.3.0-1f6feb?style=flat-square)](https://github.com/deepseek-ai/deepseek-harness)
 [![Godot](https://img.shields.io/badge/Godot-4.x-478cbf?style=flat-square&logo=godotengine&logoColor=white)](https://godotengine.org)
 [![license](https://img.shields.io/badge/license-MIT-3fb950?style=flat-square)](LICENSE)
@@ -10,7 +10,7 @@
 
 **[中文](README.md) · [English](README.en.md)**
 
-DSH 插件：**Godot 4.x 全栈游戏开发**。12 个工具通过 TCP 交互服务器驱动引擎——场景检视、场景搭建、输入注入、截图、`eval`、无头运行、项目文件编辑与导出。
+DSH 插件：**Godot 4.x 全栈游戏开发**。让 AI 通过 TCP 交互服务器操作引擎：场景检视、场景搭建、输入注入、截图查看、项目文件编辑与导出。
 
 不必先打开编辑器，也不必手动起引擎：工具会自己在后台拉起实例——`godot_run_project` 起一个可交互实例，`godot_run_headless` 跑无头批次；实例生命周期也由插件管：同项目已在跑就接管而不是重复启动，只停自己起的进程。
 

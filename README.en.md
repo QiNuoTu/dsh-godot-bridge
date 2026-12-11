@@ -2,7 +2,7 @@
 
 # dsh-godot-bridge
 
-[![version](https://img.shields.io/badge/version-0.1.17-58a6ff?style=flat-square)](https://github.com/QiNuoTu/dsh-godot-bridge/releases)
+[![version](https://img.shields.io/badge/version-0.1.18-58a6ff?style=flat-square)](https://github.com/QiNuoTu/dsh-godot-bridge/releases)
 [![DSH](https://img.shields.io/badge/DSH-0.2.2%20~%200.3.0-1f6feb?style=flat-square)](https://github.com/deepseek-ai/deepseek-harness)
 [![Godot](https://img.shields.io/badge/Godot-4.x-478cbf?style=flat-square&logo=godotengine&logoColor=white)](https://godotengine.org)
 [![license](https://img.shields.io/badge/license-MIT-3fb950?style=flat-square)](LICENSE)
@@ -10,7 +10,7 @@
 
 **[中文](README.md) · [English](README.en.md)**
 
-DSH plugin for **full-stack Godot 4.x game development**. 12 tools drive the engine through its in-game TCP interaction server — scene inspection, scene building, input injection, screenshots, `eval`, headless runs, project file editing and export.
+DSH plugin for **full-stack Godot 4.x game development**. AI drives the engine through its in-game TCP interaction server: inspect and build scenes, inject input, look at screenshots, edit project files, export.
 
 No editor and no hand-started engine required: the tools bring it up themselves — `godot_run_project` for an interactive instance, `godot_run_headless` for a headless batch — and manage the lifecycle too: an instance already running the same project is adopted rather than duplicated, and only processes this plugin started are ever stopped.
 
