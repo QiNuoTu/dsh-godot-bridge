@@ -15,4 +15,4 @@ compatibility/default_parent_skeleton_in_mesh_instance_3d=true
 [application]
 
 config/name="godot-bridge tests"
-config/features=PackedStringArray("4.7")
+config/features=PackedStringArray("4.8")

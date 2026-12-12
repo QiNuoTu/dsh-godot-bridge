@@ -30,7 +30,7 @@ export function getGodot() {
 }
 
 /**
- * 引擎路径的写入通道：configEditor.edit -> profile patch（DSH 0.2+）。
+ * 引擎路径的写入通道：configEditor.edit -> profile patch（DSH 0.2 起的设置服务，0.3 仍在用）。
  * 是 live binding，工具层可直接读取判断；赋值只走下面的 setter。
  */
 export let engineWriter = null

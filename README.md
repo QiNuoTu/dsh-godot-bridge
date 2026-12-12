@@ -2,9 +2,9 @@
 
 # dsh-godot-bridge
 
-[![version](https://img.shields.io/badge/version-0.1.18-58a6ff?style=flat-square)](https://github.com/QiNuoTu/dsh-godot-bridge/releases)
-[![DSH](https://img.shields.io/badge/DSH-0.2.2%20~%200.3.0-1f6feb?style=flat-square)](https://github.com/deepseek-ai/deepseek-harness)
-[![Godot](https://img.shields.io/badge/Godot-4.x-478cbf?style=flat-square&logo=godotengine&logoColor=white)](https://godotengine.org)
+[![version](https://img.shields.io/badge/version-0.2.0-58a6ff?style=flat-square)](https://github.com/QiNuoTu/dsh-godot-bridge/releases)
+[![DSH](https://img.shields.io/badge/DSH-0.3.0%20~%200.4.0-1f6feb?style=flat-square)](https://github.com/deepseek-ai/deepseek-harness)
+[![Godot](https://img.shields.io/badge/Godot-4.8-478cbf?style=flat-square&logo=godotengine&logoColor=white)](https://godotengine.org)
 [![license](https://img.shields.io/badge/license-MIT-3fb950?style=flat-square)](LICENSE)
 [![based on](https://img.shields.io/badge/based%20on-Smalldy%2Fgodot--bridge-8b949e?style=flat-square)](https://github.com/Smalldy/godot-bridge)
 
@@ -26,9 +26,14 @@ DSH 插件：**Godot 4.x 全栈游戏开发**。让 AI 通过 TCP 交互服务�
 
 | | |
 |---|---|
-| DSH | **≥ 0.2.2（含 rc），< 0.3.0** |
-| Godot | 4.x（在 4.7.2 上测试） |
-| Node | ≥ 18 |
+| DSH | **≥ 0.3.0（含 rc），< 0.4.0** |
+| Godot | 4.x（在 **4.8.stable** 上测试） |
+| Node | ≥ 24.22.3（或 ≥ 26.13.1）——DSH 0.3 自身的要求 |
+
+> **0.2.0 起不再支持 DSH 0.2.2 基线。** 0.3 把工具的可见性模型换掉了：`ctx.tools.register(tool, { when })` 的单步激活条件、
+> `ResolvedToolSet`、`ToolActivationContext` 全部移除，改为按 agent 声明的 `AgentToolRegistry`。插件必须跟着改，因此
+> `engines.dsh` 直接声明为 `>=0.3.0-0 <0.4.0`——装到 0.2.x 上会被 DSH 明确拒绝，而不是半残地跑起来。
+> 仍需 0.2.2 / 0.2.3 的部署请留在 **0.1.18**（`npm i dsh-godot-bridge@0.1.18`），那一条线只做安全修复。
 
 ## 安装
 
@@ -51,9 +56,11 @@ npx -p @deepseek-ai/dsh dsh plugin --profile desktop add dsh-godot-bridge
 dsh plugin --profile web add github:QiNuoTu/dsh-godot-bridge
 ```
 
-重启 DSH 后设置一次引擎路径——插件页 → dsh-godot-bridge → **Godot 可执行文件路径**，或让模型调用 `godot_set_engine_path`。
+重启 DSH 后设置一次引擎路径——插件页 → dsh-godot-bridge → **Godot 可执行文件路径**，或让模型调用 `godot_set_engine_path`。本项目测试用的就是 Steam 版 4.8：`D:\SteamLibrary\steamapps\common\Godot Engine\godot.windows.opt.tools.64.exe`。
 
 > 升级到 0.1.7 之后请重启 DSH 并重新 `godot_run_project`：游戏内 autoload 协议升到了 4，旧实例会被明确拒绝而不是静默接管。
+>
+> 从 0.1.x 升到 0.2.0 时同样要重启 DSH：DSH 侧要从 0.2.2/0.2.3 升到 0.3.0，插件的注册方式也换了一套（见上面的黄色说明）。工具名、参数、返回值都没变，技能与开关行为也没变。
 
 ## 工具
 
@@ -81,8 +88,10 @@ dsh plugin --profile web add github:QiNuoTu/dsh-godot-bridge
 
 `godot-4-development` 拆成「主文件 + 24 份参考」：主文件只留必读部分（核心概念、渲染器选型）与两张索引，加载约 1,365 token；20 个领域（平台导出、编辑器、2D/3D 图形与物理、着色器、脚本、音频、导入、输入、导航、网络、国际化、窗口、移动端/XR、GUI、动画、文件、杂项）各一份，加上项目结构、工作流、节点选型、代码模板四份通用参考，都在 `references/` 下（每份 0.5–1.5 KB），用到哪个读哪个。
 
-- **12 个 `godot_*` 工具**只在任一技能加载成功后才进入模型 schema。加载方式有两种：模型按描述自行调用 `skill`，或用户直接输入 `/godot-bridge` 或 `/godot-4-development`。`resume` / `fork` 之后靠请求头里保留的 `godot_*` 声明恢复，不需要重新加载。
-- 约束与工具由同一份状态驱动。宿主没有该服务时自动退回常驻提示词小节 + 工具始终可见，行为与旧版一致。`skills` 是可选依赖，不在入口的 `inject` 数组里——缺少它不会让插件整行静默不加载。
+- **12 个 `godot_*` 工具**只对「加载过任一技能」的 agent 可见。加载方式有两种：模型按描述自行调用 `skill`，或用户直接输入 `/godot-bridge` 或 `/godot-4-development`。`resume` / `fork` 之后靠请求头里保留的 `godot_*` 声明恢复，不需要重新加载。
+- 机制换成了 0.3 的写法：工具注册进独立的 `AgentToolRegistry`，再按 agent 用 `set(agent, names)` 声明它当下能看到哪些名字（0.2 的 `register(tool, { when })` 单步条件已被 DSH 移除）。因此门禁是**按 agent 生效**的：模型在别的会话里没加载过技能，那个会话就看不到这些工具，也不为它们付 token。
+- 约束与工具由同一份状态驱动。宿主没有 `skills` 服务时自动退回常驻提示词小节 + 工具始终可见，行为与旧版一致。`skills` 是可选依赖，不在入口的 `inject` 数组里——缺少它不会让插件整行静默不加载。
+- 兜底四条：`skills` 服务缺失、技能注册失败、`skill` 工具本身不可见、技能注册成功但加载失败——任何一条都会把名单恢复成「全部工具」。宁可多花钱，也不让插件变砖。
 
 > `godot-4-development` 已合入本仓库（`plugin/skills/godot-4-development/`），**不需要**再单独安装 `dsh-godot-skill`——两者同名注册，同时装只会在 catalog 里产生一条被遮蔽的重复项。
 
@@ -94,7 +103,9 @@ dsh plugin --profile web add github:QiNuoTu/dsh-godot-bridge
 
 ## 实测
 
-独立测试工程（Godot 4.7.2 stable、Forward+、RTX 3060），全程只用 `godot_*` 工具驱动，不打开编辑器、不手改工程文件。验证方式是「改一次值 → 截一张图 → 看图确认」——回执说 success 不算数，画面变了才算。
+独立测试工程（**Godot 4.8.stable**（Steam 版 `godot.windows.opt.tools.64.exe`）、Forward+、RTX 3060），全程只用 `godot_*` 工具驱动，不打开编辑器、不手改工程文件。验证方式是「改一次值 → 截一张图 → 看图确认」——回执说 success 不算数，画面变了才算。
+
+> 4.8 是 0.2.0 起的测试基线（0.1.x 阶段的数字最初取自 4.7.2）。本轮在 4.8 上复跑并通过：实机信号参数（`RESULT=PASS`）、无头批处理（`HEADLESS_OK total=4950 engine=4.8-stable (steam)`）、`-d` 被引擎吞掉的命令行事实、以及调试器里写 `quit` 导致的 signal 11 崩溃——最后两项与 4.7.2 表现一致，测试也据此处跟着改。
 
 ### 性能
 
@@ -119,7 +130,7 @@ dsh plugin --profile web add github:QiNuoTu/dsh-godot-bridge
 
 **3D**：渲染与截图、材质热替换、运行时建物体、相机控制、RigidBody3D 落体（理论 0.2 停在 0.190）、射线、粒子、环境雾与辉光。
 
-**I/O 与系统**：音频播放与总线（Master=0.5 折算 `-6.02 dB`，换算正确）、导航网格创建与路径求解（`total_length 11.3137` = √128，精确）、`http_request`、`websocket`、无头批处理（`HEADLESS_OK total=4950 engine=4.7.2-stable`）、异步信号（`await_signal` → 触发 → `await_signal_poll` 拿到 `args: [1]`）、手柄轴。
+**I/O 与系统**：音频播放与总线（Master=0.5 折算 `-6.02 dB`，换算正确）、导航网格创建与路径求解（`total_length 11.3137` = √128，精确）、`http_request`、`websocket`、无头批处理（`HEADLESS_OK total=4950 engine=4.8-stable (steam)`）、异步信号（`await_signal` → 触发 → `await_signal_poll` 拿到 `args: [1]`）、手柄轴。
 
 另有一个跨进程细节：无头实例运行时会打印 `McpInteractionServer: Stopped` 并让出端口，跑完交互实例仍然 `responsive: true`——两个实例互不干扰。
 
@@ -156,7 +167,7 @@ dsh plugin --profile web add github:QiNuoTu/dsh-godot-bridge
 | 回执字段命名不统一：`exit_code` 与 `exitCode` 混着来，按另一个读拿到 `undefined` | 结果出口统一 snake_case；内部 `exitCode` / `debuggerTrace` 由 `FIELD_ALIASES` 兜住，不会再漏到回执里 |
 | `run_code` 报 `code run failed (invalid-output): program completion must be lossless JSON` | 结果出口加一道 lossless 规范化：`undefined` / `NaN` / `Infinity` / `-0` / `Map` / `Set` / `Date` / 类实例 / 循环引用全部转成合法 JSON；**真的改过**就回一个 `json_formatted`，说明改了什么、下次该怎么写（干净的结果不加字段，不制造每轮噪音） |
 
-验证方式：本机 Godot **4.8.stable** 实跑。空 `config/features=` 的工程、新生成的工程、Variant 推断、语法错误、目标文件不存在五种输入各跑一遍，解析结果与引擎原始输出逐条对上；测试套件从 90 条增到 117 条（新增 `project-create` / `json-lossless` / `validate-report` 三组，fixture 全部取自真实引擎输出）。
+验证方式：本机 Godot **4.8.stable** 实跑。空 `config/features=` 的工程、新生成的工程、Variant 推断、语法错误、目标文件不存在五种输入各跑一遍，解析结果与引擎原始输出逐条对上；测试套件从 90 条增到 117 条（新增 `project-create` / `json-lossless` / `validate-report` 三组，fixture 全部取自真实引擎输出）。0.2.0 迁移又加 2 条激活层用例，现共 **119 条**。
 
 ### 未覆盖
 
@@ -177,14 +188,29 @@ dsh plugin --profile web add github:QiNuoTu/dsh-godot-bridge
 - `environment` 的 `set` 分支写进 actions（此前只声明 `get`，按 spec 传 `get` 带参数会静默无变化）；拼错的 action 现在明确报错，不再被当成 `set`
 - 未知参数键在回执里以 `warnings` 报出（此前被 `params.has()` 静默跳过，`success: true` 让人以为设上了）
 
+## 从 DSH 0.2 迁移过来（0.2.0 的破坏性变更）
+
+按官方 `docs/upgrade-guide/v0.2.3-alpha.2/tool-registry-roots` 与 `v0.2.3-alpha.1/node-24-22-3` 两条指南处理，逐条对照如下：
+
+| 指南条目 | 本插件原来的写法 | 现在的写法 |
+|---|---|---|
+| 工具执行器变根注册表（`setExecutor` → `setRoot`） | 未用自定义执行器，靠宿主默认 | 无需改动 |
+| **移除 `register(tool, { when })`** | 逐个 `ctx.tools.register(def, { when })`，按步判断可见性 | 定义注册进 `AgentToolRegistry`，`ctx.tools.include(registry)`，再用 `set(agent, names)` 按 agent 推名单 |
+| `ResolvedToolSet` / `ToolActivationContext` 移除 | 门禁依赖 `when(context)` 的 agent 参数 | 名单驱动：`agent/created`、`tools/result`、`session/event`、`agents.list()` 各推一次 |
+| `ToolDefinition.guidance` 承载提示词小节 | 用 `ctx.systemPrompt.section()` 自管四段常驻小节 | 保留（常驻小节仍是降级路径，只在没有 `skills` 服务时用） |
+| Node.js 最低 24.22.3 / 26.13.1 | 未声明 | `engines.node` 声明，版本不符时 DSH 与 npm 都会先说清楚 |
+| 前端插槽与样式契约 | 自带 `<style data-plugin>`，只注册 `plugins.bundle.config` | 未用 `hoc` 层，也没有直接子代/兄弟选择器，无需改动 |
+
+对使用者可见的变化只有一条：**0.2.0 要求 DSH ≥ 0.3.0**。工具名、参数、回执字段、技能名、配置项（`godotPath`）全部不变。
+
 ## 开发
 
 ```bash
 npm run check     # 插件契约检查
-npm test          # 回归测试（参数封装 + await_signal + 激活门禁）
+npm test          # 回归测试（参数封装 + await_signal + 激活门禁 + JSON/校验/工程生成，共 119 条）
 npm run docs:params   # 从服务端源码重新生成命令/动作索引
 
-# 需要本机 Godot 的实机回归（信号参数传递）
+# 需要本机 Godot 的实机回归（信号参数传递；本项目在 4.8 上验证）
 $GODOT --headless --path . --script scripts/test/signal_arity.gd
 ```
 

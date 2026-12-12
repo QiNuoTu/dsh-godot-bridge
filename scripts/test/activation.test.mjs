@@ -1,14 +1,16 @@
 // 能力激活：约束与工具可见性共用一个判断。
 //
-// 背景：插件曾把 4 段「怎么驱动 Godot」的约束常驻注入 system prompt，17 个
+// 背景：插件曾把 4 段「怎么驱动 Godot」的约束常驻注入 system prompt，12 个
 // 工具 schema 也始终挂在模型的每一步。两者在无关任务里都是纯开销。现在：
 //
 //   - 有 `skills` 服务 → 注册 runtime skill `godot-bridge`，撤销常驻小节，
-//     并且 17 个工具只在 skill 加载成功后才进入 schema。
+//     并且 12 个工具只在 skill 加载成功后才对该 agent 可见。
 //   - 没有该服务（或注册失败）→ 常驻小节 + 工具始终可见，行为与旧版一致。
 //
-// 最后一条是这份测试的重点：**门禁是优化，不是功能前提**。探测不到任何一项
-// 前置条件时必须解除门禁，否则插件会静默变砖——模型连加载 skill 的入口都没有。
+// 0.3 起可见性不再是「每步问一次条件」（`register(tool, { when })` 已移除），
+// 而是「状态变化时推一份名单」：`AgentToolRegistry.set(agent, names)`。因此
+// 这里测的是**推送出去的名单**——对每个 agent 推了哪些名字、什么时候推。
+// 推送漏一次，那个 agent 就一个工具都看不见，所以「兜底」测试比原来更要紧。
 //
 // 运行：node --test scripts/test/activation.test.mjs
 
@@ -19,7 +21,8 @@ import { createRuntime } from '../../plugin/lib/runtime.mjs'
 import { PROMPT_SECTIONS, SKILL } from '../../plugin/lib/constants.mjs'
 import { bundledSkills } from '../../plugin/lib/skills.mjs'
 
-const AGENT = { name: 'agent-a', session: { requestHeader: () => undefined } }
+const AGENT = { id: 'a1', name: 'agent-a', session: { requestHeader: () => undefined } }
+const TOOL_NAMES = ['godot_run_project', 'godot_command']
 
 /**
  * 最小 DSH 上下文：实现 runtime 与 activation 真正触碰到的服务。
@@ -31,6 +34,8 @@ function harness(options = {}) {
   const registrations = []
   const handlers = new Map()
   const effects = []
+  // 关键观测点：activation 推给注册表的名单（相当于 AgentToolRegistry.set）。
+  const published = new Map()
 
   const skills = options.skills === false
     ? undefined
@@ -44,6 +49,7 @@ function harness(options = {}) {
 
   const agents = {
     get() { return options.agentForInvocation },
+    list() { return options.liveAgents ?? [] },
   }
 
   const ctx = {
@@ -106,7 +112,7 @@ function harness(options = {}) {
     },
   }
 
-  return { ctx, sections, warnings, registrations, handlers, effects }
+  return { ctx, sections, warnings, registrations, handlers, effects, published }
 }
 
 function build(options = {}) {
@@ -126,9 +132,13 @@ function build(options = {}) {
       restored.count += 1
       rt.restoreResidentSections()
     },
-    toolNames: ['godot_run_project', 'godot_command'],
+    toolNames: TOOL_NAMES,
+    publish(agent, names) {
+      h.published.set(agent, names)
+    },
   })
-  return { ...h, rt, activation, dropped, restored, bundled, emit: h.ctx.emit.bind(h.ctx) }
+  const namesOf = (agent) => h.published.get(agent)
+  return { ...h, rt, activation, dropped, restored, bundled, namesOf, emit: h.ctx.emit.bind(h.ctx) }
 }
 
 // ── 约束的投递路径 ─────────────────────────────────────────────────────────
@@ -154,12 +164,14 @@ test('有 skills：注册两个随包技能，并撤销 4 段常驻小节', () =
 })
 
 test('没有 skills：保留 4 段常驻小节，且门禁不启用', () => {
-  const { sections, registrations, activation } = build({ skills: false })
+  const { sections, registrations, activation, emit, namesOf } = build({ skills: false })
 
   assert.equal(registrations.length, 0)
   assert.deepEqual(sections, PROMPT_SECTIONS.map((s) => s.name))
   assert.equal(activation.isGated(), false)
-  assert.equal(activation.when({ agent: AGENT }), true, '门禁未启用时工具必须可见')
+  assert.equal(activation.visible(AGENT), true, '门禁未启用时工具必须可见')
+  emit('agent/created', { agent: AGENT })
+  assert.deepEqual(namesOf(AGENT), TOOL_NAMES, '没有门禁时推送的必须是全量名单')
 })
 
 test('skill 注册失败：回退到常驻小节、门禁不启用、留下可诊断告警', () => {
@@ -168,40 +180,48 @@ test('skill 注册失败：回退到常驻小节、门禁不启用、留下可�
   assert.equal(registrations.length, 0)
   assert.deepEqual(sections, PROMPT_SECTIONS.map((s) => s.name), '注册失败时必须保住常驻小节')
   assert.equal(activation.isGated(), false)
-  assert.equal(activation.when({ agent: AGENT }), true)
+  assert.equal(activation.visible(AGENT), true)
   assert.ok(warnings.some((w) => w.includes('skill registration failed')), '失败要有可诊断的告警')
 })
 
 // ── 工具门禁 ───────────────────────────────────────────────────────────────
 
-test('skill 未加载：godot_* 工具不进入本步 schema', () => {
-  const { activation } = build()
-  assert.equal(activation.when({ agent: AGENT }), false)
+test('skill 未加载：agent 拿到空名单，godot_* 工具对它不可见', () => {
+  const { activation, emit, namesOf } = build()
+
+  emit('agent/created', { agent: AGENT })
+  assert.deepEqual(namesOf(AGENT), [], '门禁生效且未解锁 → 空名单')
+  assert.equal(activation.visible(AGENT), false)
 })
 
-test('模型成功加载 skill：该 agent 从下一步起解锁', () => {
-  const { activation, emit } = build()
+test('模型成功加载 skill：该 agent 的名单立刻恢复全量', () => {
+  const { activation, emit, namesOf } = build()
 
+  emit('agent/created', { agent: AGENT })
   emit('tools/result', { agent: AGENT, name: 'skill', arguments: { name: 'godot-bridge' } }, { isError: false })
   assert.equal(activation.isUnlocked(AGENT), true)
-  assert.equal(activation.when({ agent: AGENT }), true)
+  assert.deepEqual(namesOf(AGENT), TOOL_NAMES, '解锁后必须把工具推回名单')
+  assert.equal(activation.visible(AGENT), true)
 })
 
 test('加载别的 skill：不解锁', () => {
-  const { activation, emit } = build()
+  const { activation, emit, namesOf } = build()
 
+  emit('agent/created', { agent: AGENT })
   emit('tools/result', { agent: AGENT, name: 'skill', arguments: { name: 'office-docx' } }, { isError: false })
-  assert.equal(activation.when({ agent: AGENT }), false, '别的 skill 不解锁 godot 工具')
+  assert.deepEqual(namesOf(AGENT), [], '别的 skill 不解锁 godot 工具')
 
   emit('tools/result', { agent: AGENT, name: 'godot_run_project', arguments: {} }, { isError: false })
-  assert.equal(activation.when({ agent: AGENT }), false, '非 skill 工具的结果不解锁')
+  assert.deepEqual(namesOf(AGENT), [], '非 skill 工具的结果不解锁')
+  assert.equal(activation.visible(AGENT), false)
 })
 
 test('加载失败：立刻解除门禁并恢复常驻小节（注册成功 ≠ 能加载）', () => {
-  const { sections, activation, emit, restored } = build()
+  const { sections, activation, emit, restored, namesOf } = build()
 
   assert.deepEqual(sections, [], '注册成功后常驻小节已撤离')
-  assert.equal(activation.when({ agent: AGENT }), false, '加载前工具不可见')
+  emit('agent/created', { agent: AGENT })
+  assert.deepEqual(namesOf(AGENT), [], '加载前工具不可见')
 
   // 真实宿主在加载路径的校验里抛错，工具结果带回这个错误。
   emit(
@@ -211,7 +231,8 @@ test('加载失败：立刻解除门禁并恢复常驻小节（注册成功 ≠ 
   )
 
   assert.equal(activation.isGated(), false, '加载失败必须解除门禁，否则插件锁死')
-  assert.equal(activation.when({ agent: AGENT }), true, '工具必须立刻回到 schema')
+  assert.deepEqual(namesOf(AGENT), TOOL_NAMES, '工具必须立刻回到名单')
+  assert.equal(activation.visible(AGENT), true)
   assert.deepEqual(sections, PROMPT_SECTIONS.map((s) => s.name), '常驻小节必须回来，约束不能凭空消失')
   assert.equal(restored.count, 1)
 })
@@ -224,20 +245,22 @@ test('skill 定义必须带字符串 source：缺了它注册能过、加载必�
 // ── 两个技能的协作 ─────────────────────────────────────────────────────────
 
 test('加载上游知识技能同样放行工具，不必先加载工具契约', () => {
-  const { activation, emit } = build()
+  const { activation, emit, namesOf } = build()
 
+  emit('agent/created', { agent: AGENT })
   emit('tools/result', { agent: AGENT, name: 'skill', arguments: { name: 'godot-4-development' } }, { isError: false })
   assert.equal(activation.isUnlocked(AGENT), true)
-  assert.equal(activation.when({ agent: AGENT }), true)
+  assert.deepEqual(namesOf(AGENT), TOOL_NAMES)
 })
 
 test('上游知识技能加载失败不解除门禁：工具安全性不依赖它', () => {
-  const { activation, emit, sections } = build()
+  const { activation, emit, sections, namesOf } = build()
 
+  emit('agent/created', { agent: AGENT })
   emit('tools/result', { agent: AGENT, name: 'skill', arguments: { name: 'godot-4-development' } }, { isError: true })
 
   assert.equal(activation.isGated(), true, '主技能没失败，门禁应继续生效')
-  assert.equal(activation.when({ agent: AGENT }), false, '工具仍不可见')
+  assert.deepEqual(namesOf(AGENT), [], '工具仍不可见')
   assert.deepEqual(sections, [], '不该恢复常驻小节')
 })
 
@@ -300,58 +323,83 @@ test('20 个领域 + 4 份通用参考拆进 references/，主文件只留索引
 })
 
 test('skill 工具本身不可见：门禁必须解除，否则插件变砖', () => {
-  const { activation } = build({ skillToolVisible: false })
+  const { activation, emit, namesOf } = build({ skillToolVisible: false })
 
   assert.equal(activation.isGated(), true, 'skill 注册成功，门禁逻辑是启用的')
-  assert.equal(activation.when({ agent: AGENT }), true, '但模型无法加载 skill，工具必须直接可见')
+  emit('agent/created', { agent: AGENT })
+  assert.deepEqual(namesOf(AGENT), TOOL_NAMES, '但模型无法加载 skill，工具必须直接可见')
 })
 
 test('诊断装配没有 agent：不做限制', () => {
   const { activation } = build()
-  assert.equal(activation.when({}), true)
-  assert.equal(activation.when(), true)
+  assert.equal(activation.visible(undefined), true)
+  assert.equal(activation.visible(null), true)
 })
 
 test('resume / fork 后内存标记丢失：靠请求头里的 godot_* 声明恢复', () => {
-  const { activation } = build()
+  const { activation, emit, namesOf } = build()
   const resumed = {
+    id: 'a9',
     session: {
       requestHeader: () => ({ tools: [{ name: 'godot_run_project' }, { name: 'read' }] }),
     },
   }
-  assert.equal(activation.when({ agent: resumed }), true)
+  emit('agent/created', { agent: resumed })
+  assert.deepEqual(namesOf(resumed), TOOL_NAMES, '请求头里已有 godot_* 声明 → 名单恢复全量')
 })
 
 test('请求头只有非 godot 工具：不恢复激活', () => {
-  const { activation } = build()
+  const { activation, emit, namesOf } = build()
   const resumed = {
+    id: 'a10',
     session: { requestHeader: () => ({ tools: [{ name: 'read' }, { name: 'shell' }] }) },
   }
-  assert.equal(activation.when({ agent: resumed }), false)
+  emit('agent/created', { agent: resumed })
+  assert.deepEqual(namesOf(resumed), [])
+  assert.equal(activation.visible(resumed), false)
 })
 
 test('用户 /godot-bridge 直调：不经过 skill 工具也解锁', () => {
   const session = { id: 's1', requestHeader: () => undefined }
-  const agent = { name: 'agent-b', session }
-  const { activation, emit } = build({ withAgents: true, agentForInvocation: agent })
+  const agent = { id: 'b1', name: 'agent-b', session }
+  const { activation, emit, namesOf } = build({ withAgents: true, agentForInvocation: agent })
 
+  emit('agent/created', { agent })
   emit('session/event', session, {
     type: 'user/message',
     data: { source: { kind: 'skill-invocation', name: 'godot-bridge' } },
   })
 
   assert.equal(activation.isUnlocked(agent), true)
-  assert.equal(activation.when({ agent }), true)
+  assert.deepEqual(namesOf(agent), TOOL_NAMES)
 })
 
 test('agent 销毁后标记释放：新 agent 不会被旧状态带过门禁', () => {
-  const { activation, emit } = build()
+  const { activation, emit, namesOf } = build()
 
+  emit('agent/created', { agent: AGENT })
   emit('tools/result', { agent: AGENT, name: 'skill', arguments: { name: 'godot-bridge' } }, { isError: false })
-  assert.equal(activation.when({ agent: AGENT }), true)
+  assert.equal(activation.visible(AGENT), true)
 
   emit('agent/disposed', { agent: AGENT })
-  assert.equal(activation.when({ agent: AGENT }), false)
+  assert.equal(activation.visible(AGENT), false)
+})
+
+test('插件加载时已存在的 agent：靠 agents.list() 补推名单', () => {
+  const existing = { id: 'c1', session: { requestHeader: () => undefined } }
+  const { emit, namesOf } = build({ withAgents: true, liveAgents: [existing] })
+
+  // 加载即补推：门禁生效且未解锁 → 空名单（若漏推，这个 agent 会永远没有工具）。
+  assert.deepEqual(namesOf(existing), [])
+  emit('tools/result', { agent: existing, name: 'skill', arguments: { name: 'godot-bridge' } }, { isError: false })
+  assert.deepEqual(namesOf(existing), TOOL_NAMES)
+})
+
+test('未收到 agent/created 时，首次工具结果也能把名单推出去（兜底）', () => {
+  const { emit, namesOf } = build()
+
+  emit('tools/result', { agent: AGENT, name: 'skill', arguments: { name: 'godot-bridge' } }, { isError: false })
+  assert.deepEqual(namesOf(AGENT), TOOL_NAMES, '解锁必须立刻推送，不依赖之前是否收到过 created')
 })
 
 // ── 正文内容 ───────────────────────────────────────────────────────────────

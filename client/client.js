@@ -2,7 +2,8 @@
  * dsh-godot-bridge — browser half (DSH web client).
  *
  * The host half declares `godotPath` as a `.volatile()` config field of its
- * `tool-dsh-godot-bridge` row, so DSH 0.2 projects it into the settings document.
+ * `tool-dsh-godot-bridge` row, so DSH projects it into the settings document (the
+ * settings-form service exists from 0.2 and is still the one in 0.3).
  * A form for it exists only if a browser half registers one of the Plugins
  * page's configuration slots; this file registers the **bundle's** one,
  * `plugins.bundle.config` keyed by the package name, so the engine-path field
@@ -289,7 +290,7 @@ window.__ModuleLoader__.load({
 					}
 				}, 'godot-bridge: form styles')
 				// `configForms` exists only where the Plugins page can carry a settings
-				// form (DSH 0.2+); without it this half stays inert instead of rendering
+				// form (DSH 0.2+, unchanged in 0.3); without it this half stays inert instead of rendering
 				// a form that could not save. `slots.inject` itself is a fiber-owned
 				// effect, so unloading the row withdraws the section.
 				ctx.inject(['configForms'], (forms) => {

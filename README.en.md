@@ -2,9 +2,9 @@
 
 # dsh-godot-bridge
 
-[![version](https://img.shields.io/badge/version-0.1.18-58a6ff?style=flat-square)](https://github.com/QiNuoTu/dsh-godot-bridge/releases)
-[![DSH](https://img.shields.io/badge/DSH-0.2.2%20~%200.3.0-1f6feb?style=flat-square)](https://github.com/deepseek-ai/deepseek-harness)
-[![Godot](https://img.shields.io/badge/Godot-4.x-478cbf?style=flat-square&logo=godotengine&logoColor=white)](https://godotengine.org)
+[![version](https://img.shields.io/badge/version-0.2.0-58a6ff?style=flat-square)](https://github.com/QiNuoTu/dsh-godot-bridge/releases)
+[![DSH](https://img.shields.io/badge/DSH-0.3.0%20~%200.4.0-1f6feb?style=flat-square)](https://github.com/deepseek-ai/deepseek-harness)
+[![Godot](https://img.shields.io/badge/Godot-4.8-478cbf?style=flat-square&logo=godotengine&logoColor=white)](https://godotengine.org)
 [![license](https://img.shields.io/badge/license-MIT-3fb950?style=flat-square)](LICENSE)
 [![based on](https://img.shields.io/badge/based%20on-Smalldy%2Fgodot--bridge-8b949e?style=flat-square)](https://github.com/Smalldy/godot-bridge)
 
@@ -26,9 +26,15 @@ Planning, coding, scene assembly, debugging, screenshot verification and releasi
 
 | | |
 |---|---|
-| DSH | **≥ 0.2.2 incl. rc, < 0.3.0** |
-| Godot | 4.x (tested on 4.7.2) |
-| Node | ≥ 18 |
+| DSH | **≥ 0.3.0 incl. rc, < 0.4.0** |
+| Godot | 4.x (tested on **4.8.stable**) |
+| Node | ≥ 24.22.3 (or ≥ 26.13.1) — DSH 0.3's own requirement |
+
+> **From 0.2.0 on, the DSH 0.2.2 baseline is no longer supported.** DSH 0.3 replaced the tool-visibility model: the
+> step-time condition in `ctx.tools.register(tool, { when })`, `ResolvedToolSet` and `ToolActivationContext` are gone,
+> and per-agent declaration through `AgentToolRegistry` took over. The plugin had to follow, so `engines.dsh` now says
+> `>=0.3.0-0 <0.4.0`: installing it on 0.2.x is refused outright instead of half-working. Deployments that must stay on
+> 0.2.2 / 0.2.3 should stay on **0.1.18** (`npm i dsh-godot-bridge@0.1.18`); that line only gets safety fixes.
 
 ## Install
 
@@ -51,9 +57,11 @@ From GitHub source:
 dsh plugin --profile web add github:QiNuoTu/dsh-godot-bridge
 ```
 
-Restart DSH, then set the engine path once — Plugins → dsh-godot-bridge → **Godot engine path**, or let the model call `godot_set_engine_path`.
+Restart DSH, then set the engine path once — Plugins → dsh-godot-bridge → **Godot engine path**, or let the model call `godot_set_engine_path`. This project tests against the Steam build of 4.8: `D:\SteamLibrary\steamapps\common\Godot Engine\godot.windows.opt.tools.64.exe`.
 
 > After upgrading to 0.1.7, restart DSH and re-run `godot_run_project`: the in-game autoload protocol moved to 4, and older instances are now rejected explicitly instead of being silently adopted.
+>
+> Going from 0.1.x to 0.2.0 also needs a DSH restart: DSH itself moves from 0.2.2/0.2.3 to 0.3.0 and the plugin registers its tools a different way (see the note above). Tool names, parameters and results are unchanged, and so is skill/gating behaviour.
 
 ## Tools
 
@@ -81,8 +89,10 @@ When the host provides the `skills` service (`@deepseek-ai/dsh-skill` plus `dsh-
 
 `godot-4-development` is split into a main file plus 24 references: the main file keeps only the must-read parts (core concepts, renderer choice) and two indexes, about 1,365 tokens on load. The 20 domains (platform/export, editor, 2D/3D graphics and physics, shaders, scripting, audio, import, input, navigation, networking, i18n, window/OS, mobile/XR, GUI, animation, files, misc) each get a file, alongside four general references (project layout, workflow, node selection, code templates) — all under `references/`, 0.5–1.5 KB each, read on demand.
 
-- The **12 `godot_*` tools** enter the model schema only after either skill loads. Two ways to load one: the model calls `skill` on its own from the description, or the user types `/godot-bridge` or `/godot-4-development`. After a `resume` or `fork`, the `godot_*` declarations retained in the request header restore the state — no reload needed.
+- The **12 `godot_*` tools** are visible only to an agent that loaded either skill. Two ways to load one: the model calls `skill` on its own from the description, or the user types `/godot-bridge` or `/godot-4-development`. After a `resume` or `fork`, the `godot_*` declarations retained in the request header restore the state — no reload needed.
+- The mechanism is DSH 0.3's: the definitions live in a standalone `AgentToolRegistry`, and `set(agent, names)` declares which of them one agent currently sees (0.2's `register(tool, { when })` step-time condition was removed by DSH). Gating is therefore **per agent**: a session that never loaded a skill does not see these tools and does not pay for their schemas.
 - Contract and tools are driven by one state. Without that service the plugin falls back to resident prompt sections plus always-visible tools, so behavior never regresses. `skills` is an optional dependency and is deliberately absent from the entry's `inject` array — a host without it must still load the plugin.
+- Four safety nets — no `skills` service, skill registration failure, the `skill` tool itself being invisible, and a skill that registers but fails to load — each restore the full list. Spend a few extra tokens rather than brick the plugin.
 
 > `godot-4-development` now ships in this repository (`plugin/skills/godot-4-development/`), so **you no longer need** to install `dsh-godot-skill` separately — both register the same name, and installing both only adds a shadowed duplicate to the catalog.
 
@@ -94,7 +104,9 @@ When the host provides the `skills` service (`@deepseek-ai/dsh-skill` plus `dsh-
 
 ## Tested
 
-A dedicated test project (Godot 4.7.2 stable, Forward+, RTX 3060), driven entirely through `godot_*` tools — no editor, no hand-edited project files. Every change was verified as "set a value → take a screenshot → look at it": a `success` receipt does not count, a changed frame does.
+A dedicated test project (**Godot 4.8.stable** — the Steam build, `godot.windows.opt.tools.64.exe` — Forward+, RTX 3060), driven entirely through `godot_*` tools — no editor, no hand-edited project files. Every change was verified as "set a value → take a screenshot → look at it": a `success` receipt does not count, a changed frame does.
+
+> 4.8 is the test baseline from 0.2.0 on (the 0.1.x numbers were first taken on 4.7.2). Re-run on 4.8 this round and passing: real-engine signal arity (`RESULT=PASS`), a headless batch (`HEADLESS_OK total=4950 engine=4.8-stable (steam)`), the `-d`-is-consumed command-line fact, and the signal 11 crash when writing `quit` inside the local debugger — the last two behave exactly as on 4.7.2, and the tests follow.
 
 ### Performance
 
@@ -119,7 +131,7 @@ After 100 consecutive commands, object count (1528), node count (10) and orphan 
 
 **3D**: rendering and screenshots, material hot-swapping, runtime object creation, camera control, RigidBody3D free fall (theoretical 0.2, stopped at 0.190), raycasts, particles, environment fog and glow.
 
-**I/O and system**: audio playback and buses (Master=0.5 resolves to `-6.02 dB`, correct), navigation mesh creation and path solving (`total_length 11.3137` = √128, exact), `http_request`, `websocket`, headless batches (`HEADLESS_OK total=4950 engine=4.7.2-stable`), asynchronous signals (`await_signal` → trigger → `await_signal_poll` returns `args: [1]`), and gamepad axes.
+**I/O and system**: audio playback and buses (Master=0.5 resolves to `-6.02 dB`, correct), navigation mesh creation and path solving (`total_length 11.3137` = √128, exact), `http_request`, `websocket`, headless batches (`HEADLESS_OK total=4950 engine=4.8-stable (steam)`), asynchronous signals (`await_signal` → trigger → `await_signal_poll` returns `args: [1]`), and gamepad axes.
 
 One cross-process detail: a headless instance prints `McpInteractionServer: Stopped` and releases the port, and the interactive instance stays `responsive: true` afterwards — the two do not interfere.
 
@@ -156,7 +168,7 @@ Four issues found on a real project. The first two are one causal chain:
 | Result field names drifted: `exit_code` vs `exitCode`, so reading the other one returns `undefined` | Every result leaves through one snake_case normalizer; internal `exitCode` / `debuggerTrace` are caught by `FIELD_ALIASES` and can no longer leak |
 | `run_code` failing with `code run failed (invalid-output): program completion must be lossless JSON` | Results are now normalized to lossless JSON (`undefined`, `NaN`, `Infinity`, `-0`, `Map`, `Set`, `Date`, class instances, cycles), and when anything was changed the result carries `json_formatted` explaining what was fixed and what to return next time. Clean results get no extra field |
 
-Verified against a real Godot **4.8.stable**: an empty `config/features=`, a freshly generated project, Variant inference, a syntax error and a missing target — five inputs, each compared line by line with the raw engine output. The suite grew from 90 to 117 tests (`project-create`, `json-lossless`, `validate-report`; fixtures taken from real engine output).
+Verified against a real Godot **4.8.stable**: an empty `config/features=`, a freshly generated project, Variant inference, a syntax error and a missing target — five inputs, each compared line by line with the raw engine output. The suite grew from 90 to 117 tests (`project-create`, `json-lossless`, `validate-report`; fixtures taken from real engine output). The 0.2.0 migration added 2 more activation cases, for **119 tests** today.
 
 ### Not covered
 
@@ -177,14 +189,29 @@ Full bidirectional `multiplayer` (server ↔ client), `rpc`, the export branch, 
 - `environment` declares its `set` action (previously only `get` was listed, so following the spec called `get` and silently changed nothing); a misspelled action is now rejected instead of being treated as `set`
 - Unknown parameter keys are reported as `warnings` in the response (they used to be silently skipped by `params.has()`, and `success: true` made it look like the setting applied)
 
+## Migrating from DSH 0.2 (what 0.2.0 breaks)
+
+Handled against the official `docs/upgrade-guide/v0.2.3-alpha.2/tool-registry-roots` and `v0.2.3-alpha.1/node-24-22-3` guides, item by item:
+
+| Guide item | How this plugin did it | How it does it now |
+|---|---|---|
+| Tool executors become root registries (`setExecutor` → `setRoot`) | Never used a custom executor; relied on the host default | No change needed |
+| **`register(tool, { when })` removed** | One `ctx.tools.register(def, { when })` per tool, visibility decided per step | Definitions registered in an `AgentToolRegistry`, `ctx.tools.include(registry)`, then `set(agent, names)` per agent |
+| `ResolvedToolSet` / `ToolActivationContext` removed | The gate read the agent out of `when(context)` | List-driven: push on `agent/created`, `tools/result`, `session/event`, `agents.list()` |
+| `ToolDefinition.guidance` carries prompt sections | Its own four resident sections via `ctx.systemPrompt.section()` | Kept (resident sections are still the fallback, used only without a `skills` service) |
+| Node.js minimum 24.22.3 / 26.13.1 | Undeclared | Declared in `engines.node`; DSH and npm both say so before anything loads |
+| Client slots and style contract | Ships its own `<style data-plugin>`, registers only `plugins.bundle.config` | No `hoc` layers, no direct-child/sibling selectors — no change needed |
+
+Only one user-visible change: **0.2.0 requires DSH ≥ 0.3.0**. Tool names, parameters, result fields, skill names and the `godotPath` config are unchanged.
+
 ## Development
 
 ```bash
 npm run check     # plugin contract
-npm test          # regression tests (parameter wrapper, await_signal, activation gate)
+npm test          # regression tests (parameter wrapper, await_signal, activation gate, JSON/validation/project generation — 119 tests)
 npm run docs:params   # regenerate the command/action index from the server source
 
-# on-machine regression that needs a Godot binary (signal argument passing)
+# on-machine regression that needs a Godot binary (signal argument passing; this project verifies on 4.8)
 $GODOT --headless --path . --script scripts/test/signal_arity.gd
 ```
 

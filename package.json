@@ -1,6 +1,6 @@
 {
   "name": "dsh-godot-bridge",
-  "version": "0.1.18",
+  "version": "0.2.0",
   "description": "Godot 4.x 全栈游戏开发。让 AI 通过 TCP 交互服务器操作引擎：场景检视、场景搭建、输入注入、截图查看、项目文件编辑与导出。",
   "license": "MIT",
   "keywords": [
@@ -32,8 +32,12 @@
     "test": "node --test scripts/test/eval-guard.test.mjs scripts/test/await-signal.test.mjs scripts/test/activation.test.mjs scripts/test/command-spec.test.mjs scripts/test/project-op.test.mjs scripts/test/project-create.test.mjs scripts/test/json-lossless.test.mjs scripts/test/validate-report.test.mjs scripts/test/server-contract.test.mjs scripts/test/bridge.test.mjs scripts/test/tool-args.test.mjs",
     "docs:params": "node scripts/gen-command-params.mjs"
   },
+  "engines": {
+    "dsh": ">=0.3.0-0 <0.4.0",
+    "node": "^24.22.3 || >=26.13.1"
+  },
   "peerDependencies": {
-    "@deepseek-ai/dsh-tools": ">=0.2.2-0 <0.3.0",
+    "@deepseek-ai/dsh-tools": ">=0.3.0-0 <0.4.0",
     "@deepseek-ai/schemastery": "^3.18.0"
   },
   "peerDependenciesMeta": {

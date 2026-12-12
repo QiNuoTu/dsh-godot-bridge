@@ -55,7 +55,7 @@ export function createRuntime(ctx, config, opts) {
   let nodePath = null
   let sessionWorkspace = null
 
-  // ── 1. 引擎路径配置（DSH 0.2+ 单栈，用户所有）──────────────────────────
+  // ── 1. 引擎路径配置（DSH 0.2 起的单栈设置服务，0.3 仍在用；用户所有）──────
   // godotPath 是可选的用户字段：Godot 是便携 exe，可能位于任意位置，因此
   // 插件作者与部署层都不预设路径。配置由 Config 承载，经 configEditor 写回
   // profile patch 并立即生效；服务缺失时只降级为指引，绝不从 apply 抛错，

@@ -23,8 +23,8 @@ export function buildLaunchArgv(godotPath, projectPath, opts) {
  *
  * The argv heuristic inside the server cannot work on a real spawn: Godot
  * consumes -d/--debug itself, so OS.get_cmdline_args() never contains them
- * (measured on 4.7.2: both launches report ["--script","args.gd"]). The
- * environment variable is the reliable channel.
+ * (measured on 4.8 — same as 4.7.2: both launches report
+ * ["--script","args.gd"]). The environment variable is the reliable channel.
  */
 export function launchEnv(debug) {
   return { GODOT_BRIDGE_DEBUGGER: debug === true ? '1' : '0' }
@@ -134,11 +134,12 @@ export function debuggerRecoveryPlan() {
 }
 
 /**
- * Classify how the diagnostic instance ended. Godot 4.7.2 exits with an
+ * Classify how the diagnostic instance ended. Godot 4.8 exits with an
  * ACCESS_VIOLATION (3221225477 / 0xC0000005) after we write "quit" under the
- * local debugger, so a fast exit is NOT a clean exit: only exit code 0 may be
- * called "debugger-quit"; every other code is a crash trap, and a still-running
- * process we had to terminate is a killed trap.
+ * local debugger — reproduced on the 4.8 Steam build, same as 4.7.2 — so a fast
+ * exit is NOT a clean exit: only exit code 0 may be called "debugger-quit";
+ * every other code is a crash trap, and a still-running process we had to
+ * terminate is a killed trap.
  */
 export function classifyDebuggerExit(input) {
   const value = input === undefined || input === null ? {} : input
