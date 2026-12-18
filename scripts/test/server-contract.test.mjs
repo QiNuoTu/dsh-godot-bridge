@@ -54,8 +54,11 @@ test('set_property 写入前做类型校验并报期望/实际类型', () => {
 test('screenshot 支持 save_path，直接写盘并回路径', () => {
   assert.match(GD, /func _cmd_screenshot\(params: Dictionary\)/, '需要接收 params')
   assert.match(GD, /save_path/, '需要 save_path 分支')
-  assert.match(GD, /image\.save_png\(save_path\)/, '应直接写盘而不是先编码 base64')
+  assert.match(GD, /image\.save_png\(target_path\)/, '应直接写盘而不是先编码 base64')
   assert.match(GD, /"path": save_path/, '返回写盘路径')
+  assert.match(GD, /make_dir_recursive_absolute/, '缺失父目录要自动创建')
+  assert.match(GD, /_error_name/, '失败要给出可读的 error_name 而不是只回 error 7')
+  assert.match(GD, /directory_created/, '回执要说明是否创建了目录')
   // dispatch 必须把 params 传进去，否则 save_path 永远读不到
   assert.match(GD, /"screenshot":\s*\n\s*await _cmd_screenshot\(params\)/, 'dispatch 要传 params')
 })
@@ -169,9 +172,9 @@ test('batch：dispatch 抽取成函数，子命令回执收进数组统一回包
   assert.match(GD, /_batch_results/, '子命令回执暂存数组')
   assert.match(GD, /nested batch is not allowed/, '嵌套 batch 要明确拒绝')
   assert.match(GD, /"result[s]?": results|"results": results/, 'batch 回执带 results')
-  assert.match(GD, /protocol":\s*6/, '新增 batch / 改契约后协议升到 6')
+  assert.match(GD, /protocol":\s*7/, '改契约后协议升到 7')
   const runtime = readFileSync(new URL('../../plugin/lib/runtime.mjs', import.meta.url), 'utf8')
-  assert.match(runtime, /const PROTOCOL = 6/)
+  assert.match(runtime, /const PROTOCOL = 7/)
 
   const spec = JSON.parse(readFileSync(new URL('../../plugin/command-spec.json', import.meta.url), 'utf8'))
   assert.deepEqual(spec.commands.batch.keys, ['commands'], '索引里 batch 只读 commands')
@@ -243,4 +246,24 @@ test('eval 编译失败提示覆盖字典键加引号 / := Variant / 块作用�
   const note = GD.slice(GD.indexOf('## @note Code is wrapped in `func _run():`'), GD.indexOf('func _cmd_eval'))
   assert.match(note, /quoted/)
   assert.match(note, /block-scoped/)
+  assert.match(note, /queue_free/)
+})
+
+test('get_performance 启动瞬间不报误导性的 fps=1', () => {
+  const body = GD.slice(GD.indexOf('func _cmd_get_performance'), GD.indexOf('func _cmd_get_instance_info'))
+  assert.match(body, /fps_provisional/)
+  assert.match(body, /fps_source/)
+  assert.match(body, /fps_monitor/)
+  assert.match(body, /1\.0 \/ process_time/, '预热期用 1/frame_time 计算')
+  assert.match(body, /Engine\.get_process_frames\(\)/, '必须用 process frames：headless 下 frames_drawn 可能恒为 0')
+  assert.match(body, /get_frames_drawn/, '注释里说明为何不用 frames_drawn')
+  assert.match(body, /process_frames < 8/)
+  assert.match(body, /elapsed_ms < 2000/)
+})
+
+test('godot_operations 在纹理缺导入时给出 import_resources 提示', () => {
+  const ops = readFileSync(new URL('../../plugin/godot_operations.gd', import.meta.url), 'utf8')
+  const body = ops.slice(ops.indexOf('func load_sprite'), ops.indexOf('func export_mesh_library'))
+  assert.match(body, /FileAccess\.file_exists\(full_texture_path\)/)
+  assert.match(body, /import_resources/)
 })

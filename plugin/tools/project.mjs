@@ -112,6 +112,7 @@ function projectGodotWriteGuard(before, next) {
  */
 export function createProjectTools(defineTool, rt) {
   async function projectOf(args, exec) {
+    if (typeof rt.resolveProjectPath === 'function') return await rt.resolveProjectPath(args.project_path, exec)
     const root = await rt.getWorkspaceRoot(exec)
     return args.project_path || root
   }
@@ -119,12 +120,12 @@ export function createProjectTools(defineTool, rt) {
   return [
     defineTool({
       name: 'godot_project_op',
-      description: 'One entry point for Godot project-file work; `operation` selects the branch and `params` carries that branch\'s keys (unknown keys are rejected, not ignored). create_project {project_name, directory?, dotnet?, features?} scaffolds a new project; when project_path is omitted it creates a new subfolder named after project_name under the workspace (e.g. Neon Shaker -> neon_shaker/) unless directory gives another relative subfolder, and returns the final project_path; pass project_path explicitly to target that exact folder. features accepts an array, a comma string or a raw PackedStringArray(...) and always lands as a valid non-empty value (the engine version is read from the real Godot binary, never hardcoded). create_script {script_path, extends?, class_name?, methods?, source?} writes a GDScript file from a template or explicit source. Every project.godot write is checked first and refused if Godot could not parse it. set_setting {section, key, value, value_type?} writes one project.godot key, creating the section when missing; value_type is auto|raw|string|bool|int|float|string_array|vector2i. manage_autoloads {action: list|add|remove, name?, script_path?, enabled?} edits autoload singletons. manage_input_map {action: list|add|remove, action_name?, key?, keycode?, deadzone?} edits input actions using Godot 4 physical_keycode. manage_export_presets {action: list|add|remove, name?, platform?, runnable?} edits export_presets.cfg. export {preset_name, output_path, debug?, godot_path?} runs the headless export.',
+      description: 'One entry point for Godot project-file work; `operation` selects the branch and `params` carries that branch\'s keys (unknown keys are rejected, not ignored). Relative project_path values (including ".") resolve against the workspace root. create_project {project_name, directory?, dotnet?, features?} scaffolds a new project; when project_path is omitted it creates a new subfolder named after project_name under the workspace (e.g. Neon Shaker -> neon_shaker/) unless directory gives another relative subfolder, and returns the final project_path; pass project_path explicitly to target that exact folder. features accepts an array, a comma string or a raw PackedStringArray(...) and always lands as a valid non-empty value (the engine version is read from the real Godot binary, never hardcoded). create_script {script_path, extends?, class_name?, methods?, source?} writes a GDScript file from a template or explicit source. Every project.godot write is checked first and refused if Godot could not parse it. set_setting {section, key, value, value_type?} writes one project.godot key, creating the section when missing; value_type is auto|raw|string|bool|int|float|string_array|vector2i. manage_autoloads {action: list|add|remove, name?, script_path?, enabled?} edits autoload singletons. manage_input_map {action: list|add|remove, action_name?, key?, keycode?, deadzone?} edits input actions using Godot 4 physical_keycode. manage_export_presets {action: list|add|remove, name?, platform?, runnable?} edits export_presets.cfg. export {preset_name, output_path, debug?, godot_path?} runs the headless export.',
       required: ['operation'],
       properties: {
         operation: { type: 'string', enum: PROJECT_OPS, description: 'Branch to run' },
         params: { type: 'object', additionalProperties: true, description: 'Keys accepted by that operation (see the description)' },
-        project_path: { type: 'string', description: 'Godot project path (default: current session workspace)' },
+        project_path: { type: 'string', description: 'Godot project path (default: current session workspace; relative values resolve against the workspace root)' },
       },
       timeoutMs: 130000,
       async execute(args, exec) {
@@ -158,7 +159,10 @@ export function createProjectTools(defineTool, rt) {
   async function createProject(args, p, exec) {
     const projectName = String(p.project_name || '').trim()
     if (!projectName) return { error: 'project_name is required' }
-    const basePath = args.project_path ? String(args.project_path) : await rt.getWorkspaceRoot(exec)
+    const explicitBase = args.project_path !== undefined && args.project_path !== null && String(args.project_path).trim() !== ''
+    const basePath = explicitBase
+      ? (typeof rt.resolveProjectPath === 'function' ? await rt.resolveProjectPath(args.project_path, exec) : String(args.project_path))
+      : await rt.getWorkspaceRoot(exec)
     if (!basePath) return { error: 'project_path is required (workspace root unavailable)' }
     await rt.getWorkspaceRoot(exec) // prime sessionWorkspace for the fs sandbox policy
 
@@ -175,7 +179,7 @@ export function createProjectTools(defineTool, rt) {
       targetPath = joinPath(basePath, sub)
       targetSubdir = sub
       targetSource = 'directory'
-    } else if (!args.project_path) {
+    } else if (!explicitBase) {
       const slug = slugForProject(projectName)
       targetPath = joinPath(basePath, slug)
       targetSubdir = slug

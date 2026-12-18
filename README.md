@@ -2,7 +2,7 @@
 
 # dsh-godot-bridge
 
-[![version](https://img.shields.io/badge/version-0.2.1-58a6ff?style=flat-square)](https://github.com/QiNuoTu/dsh-godot-bridge/releases)
+[![version](https://img.shields.io/badge/version-0.2.2-58a6ff?style=flat-square)](https://github.com/QiNuoTu/dsh-godot-bridge/releases)
 [![DSH](https://img.shields.io/badge/DSH-0.3.0%20~%200.4.0-1f6feb?style=flat-square)](https://github.com/deepseek-ai/deepseek-harness)
 [![Godot](https://img.shields.io/badge/Godot-4.8-478cbf?style=flat-square&logo=godotengine&logoColor=white)](https://godotengine.org)
 [![license](https://img.shields.io/badge/license-MIT-3fb950?style=flat-square)](LICENSE)
@@ -101,6 +101,8 @@ dsh plugin --profile web add github:QiNuoTu/dsh-godot-bridge
 
 **不要自行终止 Godot 进程。** 从编辑器启动的实例与编辑器共用进程。`godot_run_project` 对运行中的同项目实例是接管而非重复启动，`godot_stop_project` 拒绝终止非本插件启动的实例。
 
+**一轮开发完成后关闭后台引擎。** 不再需要运行时验证时调用 `godot_stop_project`，别把插件启动的 Godot 留在后台；接管的外部实例由用户在编辑器按 F8 或游戏内退出。
+
 ## 实测
 
 独立测试工程（**Godot 4.8.stable**（Steam 版 `godot.windows.opt.tools.64.exe`）、Forward+、RTX 3060），全程只用 `godot_*` 工具驱动，不打开编辑器、不手改工程文件。验证方式是「改一次值 → 截一张图 → 看图确认」——回执说 success 不算数，画面变了才算。
@@ -167,7 +169,7 @@ dsh plugin --profile web add github:QiNuoTu/dsh-godot-bridge
 | 回执字段命名不统一：`exit_code` 与 `exitCode` 混着来，按另一个读拿到 `undefined` | 结果出口统一 snake_case；内部 `exitCode` / `debuggerTrace` 由 `FIELD_ALIASES` 兜住，不会再漏到回执里 |
 | `run_code` 报 `code run failed (invalid-output): program completion must be lossless JSON` | 结果出口加一道 lossless 规范化：`undefined` / `NaN` / `Infinity` / `-0` / `Map` / `Set` / `Date` / 类实例 / 循环引用全部转成合法 JSON；**真的改过**就回一个 `json_formatted`，说明改了什么、下次该怎么写（干净的结果不加字段，不制造每轮噪音） |
 
-验证方式：本机 Godot **4.8.stable** 实跑。空 `config/features=` 的工程、新生成的工程、Variant 推断、语法错误、目标文件不存在五种输入各跑一遍，解析结果与引擎原始输出逐条对上；测试套件从 90 条增到 117 条（新增 `project-create` / `json-lossless` / `validate-report` 三组，fixture 全部取自真实引擎输出）。0.2.0 迁移又加 2 条激活层用例；0.2.1 新增 `batch` 组与 create_project 子目录/安全校验用例，现共 **138 条**。
+验证方式：本机 Godot **4.8.stable** 实跑。空 `config/features=` 的工程、新生成的工程、Variant 推断、语法错误、目标文件不存在五种输入各跑一遍，解析结果与引擎原始输出逐条对上；测试套件从 90 条增到 117 条（新增 `project-create` / `json-lossless` / `validate-report` 三组，fixture 全部取自真实引擎输出）。0.2.0 迁移又加 2 条激活层用例；0.2.1 新增 `batch` 组与 create_project 子目录/安全校验用例；0.2.2 新增 `project-path` / `screenshot-output` / `eval-runtime` 三组，现共 **163 条**。
 
 ### 第三轮：真实项目反馈的八个坑（0.2.1）
 
@@ -183,6 +185,20 @@ dsh plugin --profile web add github:QiNuoTu/dsh-godot-bridge
 | 报错像猜谜，指向 4.8 里不存在的字段名 | 未知参数键回执带 `accepted_keys`；`spawn_node` 校验属性并返回 `available_properties`；`set_shader_param` 未知 uniform 返回 `available_parameters`；无头 `modify_node` / `create_resource` / `manage_resource` 遇到未知属性直接失败并打印 `Available properties: ...` |
 
 验证：**138 条测试通过**（新增 `batch` 组与 create_project 子目录用例）；实机 Godot 4.8.stable（Steam 构建）headless 项目验证了 `batch` 顺序执行与嵌套拒绝、`click` 的 Control / Node3D / `world_position` 坐标反算、`key_press` 两条路由、未知键回执 `accepted_keys`、`spawn_node` 属性列表、eval 编译失败提示，以及 `modify_node` 未知属性打印真实属性表。
+
+### 第四轮：相对路径、截图直视、eval 运行时错误与收尾（0.2.2）
+
+| 问题 | 修复 |
+|---|---|
+| `project_path: "."` 找不到脚本，必须给绝对工作区路径 | 新增 `lib/project-path.mjs`：相对路径统一按 workspace 根解析成绝对路径（`.` 即 workspace 根），`godot_run_project` / `godot_run_headless` / `godot_headless_op` / `godot_validate_script` / `godot_project_op` / `godot_command` / `godot_screenshot` 全部接入；Windows 与 POSIX 风格各自保留 |
+| 截图目录不存在只报 error 7；看不到图只能靠 CUA | `screenshot` 自动创建缺失父目录（绝对路径 / `user://`，返回 `directory_created` / `resolved_path`），错误翻成 `ERR_FILE_*` + `error_name` + `hint`；`godot_screenshot` 把 PNG 存进 DSH 附件服务并把 image block 直接回传，模型可看图（无附件服务时退回纯 JSON；给模型的文本副本省掉重复 base64） |
+| 新资源未导入导致 `load_sprite` 失败，提示不明确 | `godot_headless_op` 新增 `import_resources`（跑 `godot --headless --path <project> --import`）；`load_sprite` 发现文件存在但缺 `.import` 时提示先导入 |
+| `godot_run_project` 首次 fps 显示 1 | `get_performance` 在启动窗口内把 `fps_provisional` 标真并改用 `1/frame_time`（`fps_source` 注明来源、`fps_monitor` 保留原值）；帧时间尚未就绪时 `fps` 为 null，不把 1 当真实帧率；预热判定用 process frames（headless 下 `frames_drawn` 可能恒为 0） |
+| eval 运行时错误只在 debug output；结果 null 像谜 | 新增调试输出 mark（只读本次命令新增的 stderr，不推进 `godot_get_debug_output` 游标），eval 回执直接带 `runtime_error` / `runtime_errors` + `hint`；结果 null 时 `note` 改成实际捕获的错误；`previously freed` 附 `call_deferred("queue_free")` 建议 |
+| 调试态对正在执行 `_input` 的节点 `queue_free()` 触发 freed 访问 | 技能、eval `@note`、工具描述写明生命周期规则：正在执行回调的节点延迟释放；同类运行时错误也会得到修正建议 |
+| 一轮开发完成后后台引擎还开着 | 技能、常驻提示与 `godot_run_project` 回执（`cleanup_hint`）都要求收尾调用 `godot_stop_project`；外部接入实例用 F8 或游戏内退出 |
+
+验证：**163 条测试通过**（新增 `project-path` / `screenshot-output` / `eval-runtime` 三组）；本机 Godot 4.8.stable（Steam 构建）实跑验证了窗口态截图自动建深层目录与 `user://` 解析、相对路径与 `res://` 的可读错误、`--import` 真正生成 `.import`、fps 首读不再为 1，以及 `SCRIPT ERROR` 运行时输出格式。
 
 ### 未覆盖
 
@@ -222,7 +238,7 @@ dsh plugin --profile web add github:QiNuoTu/dsh-godot-bridge
 
 ```bash
 npm run check     # 插件契约检查
-npm test          # 回归测试（参数封装 + await_signal + 激活门禁 + 批量命令 + JSON/校验/工程生成，共 138 条）
+npm test          # 回归测试（参数封装 + await_signal + 激活门禁 + 批量命令 + 路径/截图/eval 运行时 + JSON/校验/工程生成，共 163 条）
 npm run docs:params   # 从服务端源码重新生成命令/动作索引
 
 # 需要本机 Godot 的实机回归（信号参数传递；本项目在 4.8 上验证）

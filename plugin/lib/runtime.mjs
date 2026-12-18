@@ -33,6 +33,7 @@ import { BRIDGE, PORT, PROMPT_SECTIONS } from './constants.mjs'
 import { createBridge } from './bridge.mjs'
 import { getSection, setSectionKey } from './godot-format.mjs'
 import { newToken, normalizeAbs } from './json.mjs'
+import { resolveProjectPath as resolveProjectPathValue } from './project-path.mjs'
 import {
   engineWriter,
   godot,
@@ -54,6 +55,16 @@ export function createRuntime(ctx, config, opts) {
 
   let nodePath = null
   let sessionWorkspace = null
+  // 宿主挂载了附件服务时（DSH 默认有），godot_screenshot 把截图变成模型可直接
+  // 看的 image block；没有该服务时退回纯 JSON（不影响工具可用性）。
+  let attachments = null
+  if (typeof ctx.inject === 'function') {
+    try {
+      ctx.inject(['attachments'], function (cctx) {
+        if (cctx && cctx.attachments) attachments = cctx.attachments
+      })
+    } catch (e) {}
+  }
 
   // ── 1. 引擎路径配置（DSH 0.2 起的单栈设置服务，0.3 仍在用；用户所有）──────
   // godotPath 是可选的用户字段：Godot 是便携 exe，可能位于任意位置，因此
@@ -368,6 +379,9 @@ export function createRuntime(ctx, config, opts) {
           : (diagnosis
             ? diagnosis.hint
             : 'Game process started but the interaction server did not answer in time; call godot_get_debug_output to diagnose'),
+      ...(ready && debuggerWatch === null
+        ? { cleanup_hint: 'When this development round is finished, call godot_stop_project so no background Godot engine is left running.' }
+        : {}),
     }
   }
 
@@ -376,7 +390,7 @@ export function createRuntime(ctx, config, opts) {
   // 会显示"接管成功"而实际一条新行为都不生效。宁可明确报错，也不要无声降级。
   // 服务端在 get_instance_info 里上报 `protocol`；加新命令或改返回契约时两边
   // 一起 +1。
-  const PROTOCOL = 6
+  const PROTOCOL = 7
   function requireCurrentProtocol(inst) {
     const proto = Number(inst && inst.protocol)
     if (Number.isFinite(proto) && proto >= PROTOCOL) return null
@@ -444,6 +458,7 @@ export function createRuntime(ctx, config, opts) {
         managed: true,
         port: godot.port,
         note: 'Reusing the game instance this plugin already started (pid ' + existing.pid + ').',
+        cleanup_hint: 'When this development round is finished, call godot_stop_project so no background Godot engine is left running.',
       }
     }
     if (existing) {
@@ -482,6 +497,7 @@ export function createRuntime(ctx, config, opts) {
             + ' starting a duplicate — you can drive it with godot_command now. The plugin will NOT terminate'
             + ' this instance (godot_stop_project refuses external processes); to stop it, press F8 in the'
             + ' Godot editor or quit the game in-game.',
+          cleanup_hint: 'When this development round is finished, stop the game (F8 in the editor or quit in-game) so no background engine is left running.',
         }
       }
       // 端口上是别的项目：既不是我们的，也不是目标的。换个新端口，而不是
@@ -526,7 +542,12 @@ export function createRuntime(ctx, config, opts) {
       return { error: 'The Godot process is running but the interaction server (127.0.0.1:' + (godot.port || PORT) + ') is not answering; it may have crashed or the McpInteractionServer autoload is missing. Call godot_get_debug_output to diagnose, or godot_run_project to restart (it auto-installs the autoload).' }
     }
     // 没有游戏：推导 Godot 项目并自愈式启动。
-    let project = args.project_path || null
+    // project_path 可以是相对路径（`.` / `./game`）：按 workspace 根解析，
+    // 不能把 `.` 原样交给 Godot（它的 cwd 未必是 workspace 根）。
+    let project = null
+    if (args.project_path !== undefined && args.project_path !== null && String(args.project_path).trim() !== '') {
+      project = await resolveProjectPath(args.project_path, exec)
+    }
     if (!project) {
       const root = await getWorkspaceRoot(exec)
       if (root) {
@@ -935,6 +956,15 @@ export function createRuntime(ctx, config, opts) {
     return null
   }
 
+  /**
+   * 解析工具的 project_path：相对路径（含 `.`）按 workspace 根解析成绝对路径。
+   * 无 workspace 时原样返回，由调用方给出缺路径错误。
+   */
+  async function resolveProjectPath(input, exec) {
+    const root = await getWorkspaceRoot(exec)
+    return resolveProjectPathValue(input, root)
+  }
+
   // ── 9. 常驻小节（降级路径）与停时清理 ──────────────────────────────────
   //
   // 约束的**首选**投递路径是按需 skill，但登记它的地方是 activation.mjs——
@@ -1011,6 +1041,96 @@ export function createRuntime(ctx, config, opts) {
     return text
   }
 
+  /**
+   * 记录当前调试输出末尾位置（不消费）。随后用 debugOutputSince(mark) 只读
+   * 取这一段新输出——这样 eval 的运行时错误不会把之前命令留下的旧错误算进来，
+   * 也不会推进 godot_get_debug_output 的增量游标。
+   */
+  function debugMarkOutput() {
+    if (!godot || godot.external || !godot.handle) return null
+    const collected = godot.handle.collected
+    if (!collected) return null
+    const mark = { out: godot.outOffset || 0, err: godot.errOffset || 0 }
+    try {
+      if (collected.stdout) {
+        const r = collected.stdout.readFrom(mark.out) || {}
+        if (Number.isFinite(r.nextOffset)) mark.out = r.nextOffset
+      }
+    } catch (e) {}
+    try {
+      if (collected.stderr) {
+        const r = collected.stderr.readFrom(mark.err) || {}
+        if (Number.isFinite(r.nextOffset)) mark.err = r.nextOffset
+      }
+    } catch (e) {}
+    return mark
+  }
+
+  /** 读取 mark 之后的新增 stdout/stderr（只读，不推进游标）。 */
+  function debugOutputSince(mark) {
+    if (!mark || !godot || godot.external || !godot.handle) return ''
+    const collected = godot.handle.collected
+    if (!collected) return ''
+    let text = ''
+    try {
+      if (collected.stdout) text += (collected.stdout.readFrom(mark.out) || {}).text || ''
+    } catch (e) {}
+    try {
+      if (collected.stderr) text += (collected.stderr.readFrom(mark.err) || {}).text || ''
+    } catch (e) {}
+    return text
+  }
+
+  /**
+   * 把截图/图片字节保存为 DSH 附件并返回可放进 image block 的引用。
+   * 宿主没有 attachments 服务时返回 null（调用方保持纯 JSON 回执）。
+   * 输入：{ path } 或 { base64 }，加 mediaType / name。
+   */
+  async function saveImageAttachment(input, signal) {
+    if (!attachments || typeof attachments.saveImage !== 'function') return null
+    try {
+      const source = input || {}
+      const mediaType = source.mediaType || 'image/png'
+      const name = source.name || 'screenshot.png'
+      let bytes = null
+      if (typeof source.base64 === 'string' && source.base64.length > 0) {
+        bytes = new Uint8Array(Buffer.from(source.base64, 'base64'))
+      } else if (source.path) {
+        const maxBytes = Number(attachments.imageLimits && attachments.imageLimits.maxImageBytes) || 64 * 1024 * 1024
+        const fs = ctx.fs
+        if (fs && typeof fs.resolve === 'function' && typeof fs.readBytes === 'function') {
+          try {
+            const target = await fs.resolve(String(source.path))
+            bytes = await fs.readBytes(target, signal, maxBytes)
+          } catch (e) {}
+        }
+        if (!bytes) {
+          const buf = readFileSync(String(source.path))
+          if (buf.length > maxBytes) {
+            return { ok: false, error: 'image is ' + buf.length + ' bytes (limit ' + maxBytes + ')' }
+          }
+          bytes = new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength)
+        }
+      }
+      if (!bytes || bytes.byteLength === 0) return { ok: false, error: 'no image bytes to attach' }
+      const ref = await attachments.saveImage({ data: bytes, mediaType: mediaType, name: name })
+      return {
+        ok: true,
+        image: {
+          attachmentId: ref.attachmentId,
+          mediaType: ref.mediaType,
+          bytes: ref.bytes,
+          width: ref.width,
+          height: ref.height,
+          ...(ref.name ? { name: ref.name } : {}),
+          ...(ref.originalDimensions ? { originalDimensions: ref.originalDimensions } : {}),
+        },
+      }
+    } catch (e) {
+      return { ok: false, error: String((e && e.message) || e) }
+    }
+  }
+
   return {
     // 进程与实例
     launchProject,
@@ -1021,6 +1141,9 @@ export function createRuntime(ctx, config, opts) {
     // 通信
     runGameCommand,
     peekDebugOutput,
+    debugMarkOutput,
+    debugOutputSince,
+    saveImageAttachment,
     // 轮询用的短睡眠（await_signal 的注册-轮询封装需要它）
     sleep: function (ms) { return ctx.timeout(Math.max(0, Number(ms) || 0)) },
     // 无头 / 静态
@@ -1037,6 +1160,7 @@ export function createRuntime(ctx, config, opts) {
     resolveGodotPath,
     getEngineVersion,
     getWorkspaceRoot,
+    resolveProjectPath,
     diagnoseCrash,
     // 激活：skill 接管后撤销常驻小节（由 activation.mjs 调用）
     dropResidentSections,

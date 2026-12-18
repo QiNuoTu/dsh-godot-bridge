@@ -75,30 +75,84 @@ function lastParseError(text) {
 }
 
 /**
+ * 从调试输出里挑出**运行时** SCRIPT ERROR（排除 Parse Error——那是编译失败，
+ * 已有 parse_error 字段）。每个错误保留首行与紧随的 `at:` / 回溯/帧行（最多
+ * 6 行、总长 600 字符），足够定位而不会把整段日志灌进回执。
+ */
+function runtimeErrorsIn(text) {
+  if (!text) return []
+  const lines = String(text).split(/\r?\n/)
+  const out = []
+  for (let i = 0; i < lines.length; i++) {
+    if (!/^\s*SCRIPT ERROR:/.test(lines[i])) continue
+    if (/Parse Error:/.test(lines[i])) continue
+    const block = [lines[i].trim()]
+    for (let j = i + 1; j < lines.length && block.length < 6; j++) {
+      const line = lines[j]
+      if (!line.trim()) break
+      if (/^\s*SCRIPT ERROR:/.test(line)) break
+      if (!/^\s+/.test(line)) break
+      block.push(line.trimEnd())
+    }
+    const formatted = block.join('\n').slice(0, 600)
+    if (!out.includes(formatted)) out.push(formatted)
+  }
+  return out.slice(0, 5)
+}
+
+/** 读取 mark 之后的调试输出；没有 mark 支持的测试替身回退到 peekDebugOutput。 */
+function readDebugSegment(rt, mark) {
+  try {
+    if (mark && typeof rt.debugOutputSince === 'function') return rt.debugOutputSince(mark) || ''
+    if (typeof rt.peekDebugOutput === 'function') return rt.peekDebugOutput() || ''
+  } catch (e) {}
+  return ''
+}
+
+/** 记录当前调试输出末尾（不消费）；没有该能力的 mock 返回 null。 */
+function markDebugOutput(rt) {
+  try {
+    if (typeof rt.debugMarkOutput === 'function') return rt.debugMarkOutput()
+  } catch (e) {}
+  return null
+}
+
+/**
  * 等 stderr 追上并取最近的 Parse Error。reload() 失败是同步打印的，但进程
  * stderr 经管道到这里的收集器有细微延迟，所以带短暂重试；拿不到就返回 null。
  */
-async function readParseErrors(rt, minCount) {
-  if (typeof rt.peekDebugOutput !== 'function') return []
+async function readParseErrors(rt, minCount, mark) {
+  if (typeof rt.peekDebugOutput !== 'function' && typeof rt.debugOutputSince !== 'function') return []
   const need = Math.max(1, Number(minCount) || 1)
   let latest = []
   for (let attempt = 0; attempt < 4; attempt++) {
-    let text = ''
-    try {
-      text = rt.peekDebugOutput() || ''
-    } catch (e) {
-      return []
-    }
-    latest = parseErrorsIn(text)
+    latest = parseErrorsIn(readDebugSegment(rt, mark || null))
     if (latest.length >= need) return latest
-    if (attempt < 3) await rt.sleep(60)
+    if (attempt < 3) await rt.sleep(50)
   }
   return latest
 }
 
-async function readParseError(rt) {
-  const all = await readParseErrors(rt, 1)
+async function readParseError(rt, mark) {
+  const all = await readParseErrors(rt, 1, mark)
   return all.length > 0 ? all[all.length - 1] : null
+}
+
+/**
+ * eval 的调试输出诊断：编译失败等 Parse Error；运行时错误（结果可能为 null、
+ * 甚至带着非 null 返回值）也在同一次抓取里配对。waitForRuntime 为真（结果为
+ * null / error）时多等几轮，避开 stderr 管道到插件的短暂延迟。
+ */
+async function readEvalDiagnostics(rt, mark, waitForRuntime) {
+  let latest = { parseErrors: [], runtimeErrors: [] }
+  for (let attempt = 0; attempt < 4; attempt++) {
+    const text = readDebugSegment(rt, mark || null)
+    latest = { parseErrors: parseErrorsIn(text), runtimeErrors: runtimeErrorsIn(text) }
+    if (latest.parseErrors.length > 0) return latest
+    if (!waitForRuntime || latest.runtimeErrors.length > 0) return latest
+    if (attempt < 3) await rt.sleep(50)
+  }
+  return latest
 }
 
 /**
@@ -147,7 +201,7 @@ function evalFixHints(code, message) {
  * 单条命令回执的公共后处理：传输超时诊断、eval 编译错误抓取与提示、
  * await_signal 的下一步说明。单条与批量共用同一份逻辑，避免批量里漏掉。
  */
-function decorateResponse(rt, command, params, resp, parseError, timeoutMs) {
+function decorateResponse(rt, command, params, resp, parseError, timeoutMs, runtimeErrors) {
   if (isTransportTimeout(resp)) {
     const trapped = rt.debuggerTrapResult(command)
     if (trapped !== null) return trapped
@@ -173,6 +227,23 @@ function decorateResponse(rt, command, params, resp, parseError, timeoutMs) {
     } else if (resp.hint) {
       // 拿不到就明说，别让 hint 读起来像引用了上文却没有上文。
       resp.hint = 'Godot printed no parse message for this failure. ' + resp.hint
+    }
+  }
+  // eval 运行时错误：以前只在 godot_get_debug_output 里，eval 看起来只是
+  // 返回 null。现在把本次命令产生的 SCRIPT ERROR 直接挂到回执上。
+  if (command === 'eval' && Array.isArray(runtimeErrors) && runtimeErrors.length > 0) {
+    resp.runtime_errors = runtimeErrors.slice(0, 5)
+    const first = runtimeErrors[0]
+    resp.runtime_error = first
+    const freed = /previously freed|freed instance|Nonexistent instance|was freed|already freed/i.test(first)
+    const advice = freed
+      ? ' Do not queue_free() a node while its _input/_process callback is still executing; use call_deferred("queue_free") or free it after the callback returns.'
+      : ''
+    resp.hint = 'Runtime error captured from Godot stderr: ' + first + '.' + advice
+      + (resp.hint ? ' ' + resp.hint : '')
+    if (resp.result === null) {
+      resp.note = 'eval returned null and a runtime error was captured: ' + first + '.' + advice
+        + ' Full backtrace: godot_get_debug_output.'
     }
   }
   if (command === 'eval' && resp.diagnosis === 'debugger-trap') {
@@ -234,7 +305,7 @@ export function createInteractionTools(defineTool, rt) {
   return [
     defineTool({
       name: 'godot_command',
-      description: 'Send a command to the running game through its interaction server (auto-starts the derivable project when nothing answers, same as godot_run_project). Returns the game response JSON verbatim. BATCH: pass commands=[{command, params}, ...] (or command names) to run several commands in ONE tool call and ONE round trip; returns {success, count, results:[{command, ...response}, ...]} in order. For an unfamiliar command run godot_command_spec first: it gives that command\'s actions and parameter keys, and a misspelled key comes back with warnings plus accepted_keys. eval wraps your snippet in `func _run():` and returns its value - write `return expr` (a bare expression only produces null). In eval GDScript: quote dictionary keys ({"need": 1}, not {need: 1}); do not use `:=` on a Variant (dict.get()/array[i]) - write `var x: Variant = ...` or plain `=`; if/for/while declare block-scoped variables; `$Path`/`self` refer to a detached Node, use get_tree().root.get_node("/root/..."); runtime errors surface only in godot_get_debug_output. click accepts node_path (Control centre or Node3D unprojected position) or world_position instead of guessed 3D screen x/y. key_press `key` is a one-frame tap (auto-released); to hold use `action` + pressed; if a UI handler ignores a key try route:"viewport" or the matching action. await_signal registers a listener and returns a token you poll with await_signal_poll - it does not block. Never launch Godot via pwsh/bash (signal 11); use godot_run_project.',
+      description: 'Send a command to the running game through its interaction server (auto-starts the derivable project when nothing answers, same as godot_run_project). Returns the game response JSON verbatim; relative project_path values resolve against the workspace root. BATCH: pass commands=[{command, params}, ...] (or command names) to run several commands in ONE tool call and ONE round trip; returns {success, count, results:[{command, ...response}, ...]} in order. For an unfamiliar command run godot_command_spec first: it gives that command\'s actions and parameter keys, and a misspelled key comes back with warnings plus accepted_keys. eval wraps your snippet in `func _run():` and returns its value - write `return expr` (a bare expression only produces null). In eval GDScript: quote dictionary keys ({"need": 1}, not {need: 1}); do not use `:=` on a Variant (dict.get()/array[i]) - write `var x: Variant = ...` or plain `=`; if/for/while declare block-scoped variables; `$Path`/`self` refer to a detached Node, use get_tree().root.get_node("/root/..."). eval runtime errors (including a null result) are scraped from engine stderr and attached as runtime_error(s) with a hint; do not queue_free() a node while its _input/_process callback is running - defer it. click accepts node_path (Control centre or Node3D unprojected position) or world_position instead of guessed 3D screen x/y. key_press `key` is a one-frame tap (auto-released); to hold use `action` + pressed; if a UI handler ignores a key try route:"viewport" or the matching action. await_signal registers a listener and returns a token you poll with await_signal_poll - it does not block. Never launch Godot via pwsh/bash (signal 11); use godot_run_project, and call godot_stop_project when the development round is finished.',
       properties: {
         command: { type: 'string', enum: COMMANDS, description: 'Command to execute in the game (omit when using commands)' },
         params: { type: 'object', additionalProperties: true, description: 'Command parameters as documented for that command (node_path, property, code, x/y, etc.)' },
@@ -244,7 +315,7 @@ export function createInteractionTools(defineTool, rt) {
           description: 'Batch: several {command, params} items run in order in one call (max recommended ~20). Each result is that command\'s normal response plus its command name.',
         },
         timeout_ms: { type: 'number', description: 'Timeout in ms for the whole call (default 15000; screenshot/eval/await_signal or a batch with slow steps may need more)' },
-        project_path: { type: 'string', description: 'Godot project path to start when no game is running (default: session workspace if it holds project.godot)' },
+        project_path: { type: 'string', description: 'Godot project path to start when no game is running (default: session workspace if it holds project.godot; relative values resolve against it)' },
       },
       timeoutMs: 60000,
       runtime: true,
@@ -255,6 +326,7 @@ export function createInteractionTools(defineTool, rt) {
           const items = normalized.items
           let timeoutMs = Number(args.timeout_ms) > 0 ? Number(args.timeout_ms) : 15000
           for (const item of items) timeoutMs = Math.max(timeoutMs, effectiveTimeout(item.params, timeoutMs))
+          const mark = markDebugOutput(rt)
           const resp = await rt.runGameCommand('batch', { commands: items }, timeoutMs, exec.signal)
           if (isTransportTimeout(resp)) {
             const trapped = rt.debuggerTrapResult('batch')
@@ -264,12 +336,20 @@ export function createInteractionTools(defineTool, rt) {
           if (!resp || !Array.isArray(resp.results)) return resp
           // 批处理里失败的 eval 可能有多个：Parse Error 按 stderr 出现顺序对应。
           const failedEvals = resp.results.filter(function (r) { return r && r.command === 'eval' && Number(r.error_code) > 0 }).length
-          const parseErrors = failedEvals > 0 ? await readParseErrors(rt, failedEvals) : []
+          const hasEval = resp.results.some(function (r) { return r && r.command === 'eval' })
+          const hasNullEval = resp.results.some(function (r) { return r && r.command === 'eval' && (r.result === null || r.error !== undefined) })
+          const evalDebug = hasEval
+            ? await readEvalDiagnostics(rt, mark, hasNullEval)
+            : { parseErrors: [], runtimeErrors: [] }
+          const parseErrors = evalDebug.parseErrors
+          const runtimeErrors = evalDebug.runtimeErrors
           let parseIndex = 0
+          let runtimeUsed = false
           const decorated = resp.results.map(function (row, i) {
             const item = items[i] || { command: row && row.command, params: {} }
             const command = (row && row.command) || item.command
             let parseError = null
+            let rowRuntime = []
             if (command === 'eval' && row && Number(row.error_code) > 0) {
               // 若多条错误只抓到一部分，优先按序匹配；多出来的用最后一条兜底。
               parseError = parseIndex < parseErrors.length
@@ -277,9 +357,16 @@ export function createInteractionTools(defineTool, rt) {
                 : (parseErrors.length > 0 ? parseErrors[parseErrors.length - 1] : null)
               parseIndex++
             }
-            return decorateResponse(rt, command, item.params, row, parseError, timeoutMs)
+            if (command === 'eval' && runtimeErrors.length > 0 && !runtimeUsed
+              && row && (row.result === null || row.error !== undefined)) {
+              rowRuntime = runtimeErrors
+              runtimeUsed = true
+            }
+            return decorateResponse(rt, command, item.params, row, parseError, timeoutMs, rowRuntime)
           })
-          return { ...resp, results: decorated }
+          const top = { ...resp, results: decorated }
+          if (runtimeErrors.length > 0 && !runtimeUsed) top.runtime_errors = runtimeErrors
+          return top
         }
 
         if (typeof args.command !== 'string' || args.command.length === 0) {
@@ -288,14 +375,19 @@ export function createInteractionTools(defineTool, rt) {
         const command = args.command
         const params = args.params || {}
         const timeoutMs = effectiveTimeout(params, args.timeout_ms)
+        const mark = markDebugOutput(rt)
         const resp = await rt.runGameCommand(command, params, timeoutMs, exec.signal)
 
-        // eval 编译失败时去抓 stderr；非 eval 失败不翻调试输出。
+        // eval 的编译错误与运行时错误都从本次命令新增的 stderr 抓；非 eval 不翻输出。
         let parseError = null
-        if (command === 'eval' && resp && Number(resp.error_code) > 0) {
-          parseError = await readParseError(rt)
+        let runtimeErrors = []
+        if (command === 'eval' && resp && typeof resp === 'object') {
+          const waitForRuntime = resp.result === null || resp.error !== undefined
+          const diag = await readEvalDiagnostics(rt, mark, waitForRuntime)
+          parseError = diag.parseErrors.length > 0 ? diag.parseErrors[diag.parseErrors.length - 1] : null
+          runtimeErrors = diag.runtimeErrors
         }
-        return decorateResponse(rt, command, params, resp, parseError, timeoutMs)
+        return decorateResponse(rt, command, params, resp, parseError, timeoutMs, runtimeErrors)
       },
     }),
 
@@ -322,10 +414,11 @@ export function createInteractionTools(defineTool, rt) {
 
     defineTool({
       name: 'godot_screenshot',
-      description: 'Capture the current game viewport as a PNG. Pass save_path to have the game write the file itself and return { success, path, width, height } - preferred, because the image never travels through base64 or the tool result. Without save_path it returns { success, width, height, data } where data is the base64 PNG you would have to decode and write yourself. If no game is answering, automatically starts the derivable Godot project first (same behavior as godot_command).',
+      description: 'Capture the current game viewport as a PNG and return it as an inline image block the model can actually look at (when the host attachment service is available; the same JSON also carries an image ref), alongside { success, path, width, height }. Pass save_path (absolute OS path or user://) to have the game write the file itself - missing parent directories are created automatically, and errors name the Godot error + hint instead of a bare error 7. Without save_path it returns { success, width, height, data } (base64) and still attaches the inline image; a large base64 data field is omitted from the model-facing text copy. Relative project_path values resolve against the workspace root. If no game is answering, automatically starts the derivable Godot project first (same behavior as godot_command).',
+      imageOutput: true,
       properties: {
-        save_path: { type: 'string', description: 'Absolute OS path or a user:// path for the PNG (e.g. C:/tmp/shot.png). Preferred: the game writes it directly and returns the path. res:// is read-only while the game runs.' },
-        project_path: { type: 'string', description: 'Godot project path to start when no game is running (default: session workspace if it holds project.godot)' },
+        save_path: { type: 'string', description: 'Absolute OS path or a user:// path for the PNG (e.g. C:/tmp/shots/shot.png). Missing parent directories are created by the game. Preferred: the game writes it directly and returns the path. res:// is read-only while the game runs.' },
+        project_path: { type: 'string', description: 'Godot project path to start when no game is running (default: session workspace if it holds project.godot; relative values resolve against it)' },
       },
       timeoutMs: 60000,
       runtime: true,
@@ -337,8 +430,34 @@ export function createInteractionTools(defineTool, rt) {
           params.save_path = String(args.save_path)
         }
         const resp = await rt.runGameCommand('screenshot', params, 20000, exec.signal)
-        if (resp && resp.success) return resp
-        return { error: (resp && resp.error) || 'screenshot failed' }
+        if (!resp || !resp.success) {
+          if (resp && typeof resp === 'object') return resp
+          return { error: 'screenshot failed' }
+        }
+        // 可视化回传：把 PNG 存进 DSH 附件服务，让 output.render 追加 image block。
+        // 宿主没有该服务时保持原 JSON；失败也不影响截图本身。
+        if (typeof rt.saveImageAttachment === 'function') {
+          let attached = null
+          if (typeof resp.path === 'string' && resp.path.length > 0) {
+            attached = await rt.saveImageAttachment({
+              path: typeof resp.resolved_path === 'string' && resp.resolved_path.length > 0 ? resp.resolved_path : resp.path,
+              mediaType: 'image/png',
+              name: 'screenshot.png',
+            }, exec.signal)
+          } else if (typeof resp.data === 'string' && resp.data.length > 0) {
+            attached = await rt.saveImageAttachment({
+              base64: resp.data,
+              mediaType: 'image/png',
+              name: 'screenshot.png',
+            }, exec.signal)
+          }
+          if (attached && attached.ok && attached.image) {
+            resp.image = attached.image
+          } else if (attached && attached.error) {
+            resp.image_note = 'inline image unavailable: ' + attached.error + ' (use save_path and open the PNG, or read_image on it)'
+          }
+        }
+        return resp
       },
     }),
   ]

@@ -52,7 +52,7 @@ export function createEngineTools(defineTool, rt) {
 
     defineTool({
       name: 'godot_ping',
-      description: 'Probe whether a Godot game is accepting commands on its in-game interaction server (default port 9090; routed to the port of the instance most recently launched/adopted by godot_run_project when one is active). Returns game_running plus the probe detail, the probed port, plugin version info, and - when nothing is running - a hint to start the game with godot_run_project.',
+      description: 'Probe whether a Godot game is accepting commands on its in-game interaction server (default port 9090; routed to the port of the instance most recently launched/adopted by godot_run_project when one is active). Returns game_running plus the probe detail, the probed port, plugin version info, and - when nothing is running - a hint to start the game with godot_run_project. Startup performance readings are marked fps_provisional:true (with fps_source 1/frame_time) because the engine FPS monitor can read 1 during its first frames; trust frame_time or a later reading instead.',
       properties: {
         timeout_ms: { type: 'number', description: 'Probe timeout in ms (default 5000)' },
       },
@@ -77,7 +77,7 @@ export function createEngineTools(defineTool, rt) {
 
     defineTool({
       name: 'godot_run_project',
-      description: 'Start the project (no local debugger by default, so godot_command eval works) and wait for the in-game interaction server; installs the McpInteractionServer autoload automatically. debug:true is DIAGNOSTIC only: the debugger is attached, eval is refused, and a script error ends the run with a debugger_trace instead of hanging in the debugger. An already-running instance of this project is ADOPTED (external:true) rather than duplicated; a port held by another project falls back to 9091+. Returns pid, ownership (managed/external), port and game_ready. IMPORTANT: never launch Godot via the pwsh/bash shell tools - the file sandbox blocks its user:// writes and it dies with signal 11. For a non-interactive batch run use godot_run_headless; for stop and ownership rules see the godot-bridge skill.',
+      description: 'Start the project (no local debugger by default, so godot_command eval works) and wait for the in-game interaction server; installs the McpInteractionServer autoload automatically. Relative project_path values (including ".") resolve against the workspace root. debug:true is DIAGNOSTIC only: the debugger is attached, eval is refused, and a script error ends the run with a debugger_trace instead of hanging in the debugger. An already-running instance of this project is ADOPTED (external:true) rather than duplicated; a port held by another project falls back to 9091+. Returns pid, ownership (managed/external), port and game_ready. When the development round is finished, call godot_stop_project so no background Godot engine is left running (external instances: F8/quit). IMPORTANT: never launch Godot via the pwsh/bash shell tools - the file sandbox blocks its user:// writes and it dies with signal 11. For a non-interactive batch run use godot_run_headless; for stop and ownership rules see the godot-bridge skill.',
       properties: {
         project_path: { type: 'string', description: 'Path to the Godot project (default: current session workspace)' },
         scene: { type: 'string', description: 'Optional scene to run relative to the project, e.g. scenes/main/main_menu.tscn' },
@@ -88,8 +88,9 @@ export function createEngineTools(defineTool, rt) {
       },
       timeoutMs: 60000,
       async execute(args, exec) {
-        const root = await rt.getWorkspaceRoot(exec)
-        const projectPath = args.project_path || root
+        const projectPath = typeof rt.resolveProjectPath === 'function'
+          ? await rt.resolveProjectPath(args.project_path, exec)
+          : (args.project_path || await rt.getWorkspaceRoot(exec))
         if (!projectPath) return { error: 'project_path is required (workspace root unavailable)' }
         const autoload = await rt.ensureInteractionAutoload(projectPath)
         if (autoload.status === 'error') {
@@ -117,7 +118,7 @@ export function createEngineTools(defineTool, rt) {
 
     defineTool({
       name: 'godot_stop_project',
-      description: 'Terminate the Godot process started by godot_run_project (tree-scoped kill, like MCP stop_project). Only terminates plugin-managed instances; for user/editor-launched (external) instances it refuses and explains how to stop safely (F8 in the editor / quit in-game) — the plugin never kills processes it did not start.',
+      description: 'Terminate the Godot process started by godot_run_project (tree-scoped kill, like MCP stop_project). Call it when a development round is finished so no background Godot engine is left running. Only terminates plugin-managed instances; for user/editor-launched (external) instances it refuses and explains how to stop safely (F8 in the editor / quit in-game) — the plugin never kills processes it did not start.',
       properties: {},
       async execute(args, exec) {
         if (!godot) return { stopped: false, reason: 'no Godot process was started by this plugin' }

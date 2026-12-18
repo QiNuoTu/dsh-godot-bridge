@@ -13,6 +13,7 @@
 
 import { defineTool as defineToolOfficial } from '@deepseek-ai/dsh-tools'
 import { normalizeResult } from './json.mjs'
+import { renderResultBlocks } from './tool-output.mjs'
 
 /**
  * 用给定运行时能力构造 defineTool。
@@ -36,7 +37,7 @@ export function makeDefineTool(rt) {
       output: {
         schema: { type: 'object', additionalProperties: true },
         render: function (_args, value) {
-          return [{ type: 'text', text: JSON.stringify(normalizeResult(value)) }]
+          return renderResultBlocks(value, { imageOutput: opt.imageOutput === true })
         },
       },
     }

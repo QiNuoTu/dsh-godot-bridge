@@ -2,7 +2,7 @@
 
 # dsh-godot-bridge
 
-[![version](https://img.shields.io/badge/version-0.2.1-58a6ff?style=flat-square)](https://github.com/QiNuoTu/dsh-godot-bridge/releases)
+[![version](https://img.shields.io/badge/version-0.2.2-58a6ff?style=flat-square)](https://github.com/QiNuoTu/dsh-godot-bridge/releases)
 [![DSH](https://img.shields.io/badge/DSH-0.3.0%20~%200.4.0-1f6feb?style=flat-square)](https://github.com/deepseek-ai/deepseek-harness)
 [![Godot](https://img.shields.io/badge/Godot-4.8-478cbf?style=flat-square&logo=godotengine&logoColor=white)](https://godotengine.org)
 [![license](https://img.shields.io/badge/license-MIT-3fb950?style=flat-square)](LICENSE)
@@ -102,6 +102,8 @@ When the host provides the `skills` service (`@deepseek-ai/dsh-skill` plus `dsh-
 
 **Never kill a Godot process yourself.** An editor-launched instance shares the editor process. `godot_run_project` adopts a running instance instead of duplicating it, and `godot_stop_project` refuses instances it did not start.
 
+**Stop the background engine when a development round is done.** Call `godot_stop_project` once runtime verification is finished instead of leaving the plugin-managed Godot process running; for adopted external instances, press F8 in the editor or quit in-game.
+
 ## Tested
 
 A dedicated test project (**Godot 4.8.stable** — the Steam build, `godot.windows.opt.tools.64.exe` — Forward+, RTX 3060), driven entirely through `godot_*` tools — no editor, no hand-edited project files. Every change was verified as "set a value → take a screenshot → look at it": a `success` receipt does not count, a changed frame does.
@@ -168,7 +170,7 @@ Four issues found on a real project. The first two are one causal chain:
 | Result field names drifted: `exit_code` vs `exitCode`, so reading the other one returns `undefined` | Every result leaves through one snake_case normalizer; internal `exitCode` / `debuggerTrace` are caught by `FIELD_ALIASES` and can no longer leak |
 | `run_code` failing with `code run failed (invalid-output): program completion must be lossless JSON` | Results are now normalized to lossless JSON (`undefined`, `NaN`, `Infinity`, `-0`, `Map`, `Set`, `Date`, class instances, cycles), and when anything was changed the result carries `json_formatted` explaining what was fixed and what to return next time. Clean results get no extra field |
 
-Verified against a real Godot **4.8.stable**: an empty `config/features=`, a freshly generated project, Variant inference, a syntax error and a missing target — five inputs, each compared line by line with the raw engine output. The suite grew from 90 to 117 tests (`project-create`, `json-lossless`, `validate-report`; fixtures taken from real engine output). The 0.2.0 migration added 2 more activation cases; 0.2.1 adds the `batch` group and create_project subfolder/safety cases, for **138 tests** today.
+Verified against a real Godot **4.8.stable**: an empty `config/features=`, a freshly generated project, Variant inference, a syntax error and a missing target — five inputs, each compared line by line with the raw engine output. The suite grew from 90 to 117 tests (`project-create`, `json-lossless`, `validate-report`; fixtures taken from real engine output). The 0.2.0 migration added 2 more activation cases; 0.2.1 added the `batch` group and create_project subfolder/safety cases; 0.2.2 adds `project-path` / `screenshot-output` / `eval-runtime` groups, for **163 tests** today.
 
 ### Round three: eight rough edges reported from a real project (0.2.1)
 
@@ -184,6 +186,20 @@ Verified against a real Godot **4.8.stable**: an empty `config/features=`, a fre
 | Cryptic errors naming fields that do not exist in 4.8 | Unknown parameter keys return `accepted_keys`; `spawn_node` validates properties and returns `available_properties`; `set_shader_param` returns `available_parameters` for unknown uniforms; headless `modify_node` / `create_resource` / `manage_resource` fail on unknown properties and print `Available properties: ...` |
 
 Verified: **138 tests pass** (new `batch` group plus create_project subfolder/safety cases); on a live Godot 4.8.stable (Steam build) headless project we checked ordered `batch` execution and nested-batch rejection, `click` coordinate resolution for Control / Node3D / `world_position`, both `key_press` routes, unknown-key `accepted_keys`, `spawn_node` property lists, eval compile hints, and `modify_node` printing the real property list for an unknown property.
+
+### Round four: relative paths, inline screenshots, eval runtime errors and cleanup (0.2.2)
+
+| Problem | Fix |
+|---|---|
+| `project_path: "."` could not find scripts unless an absolute workspace path was given | New `lib/project-path.mjs`: relative paths resolve against the workspace root (`.` is the workspace root) in `godot_run_project` / `godot_run_headless` / `godot_headless_op` / `godot_validate_script` / `godot_project_op` / `godot_command` / `godot_screenshot`, preserving Windows/POSIX separator style |
+| Screenshot to a missing directory only said error 7; viewing the image needed CUA or an extra tool | `screenshot` creates missing parent directories (absolute / `user://`, returning `directory_created` / `resolved_path`) and maps failures to `ERR_FILE_*` + `error_name` + `hint`; `godot_screenshot` saves the PNG as a DSH attachment and returns it as an inline image block the model can actually look at (falls back to plain JSON without an attachment service; the model-facing text copy omits duplicate base64) |
+| New assets failed in `load_sprite` because they were not imported | `godot_headless_op` adds `import_resources` (runs `godot --headless --path <project> --import`); `load_sprite` now detects an existing file missing its `.import` and points at that operation |
+| First fps reading from `godot_run_project` showed 1 | `get_performance` marks startup readings `fps_provisional: true` and computes `1/frame_time` (`fps_source`, raw `fps_monitor` kept); returns null if frame time is not ready instead of reporting 1; warm-up uses process frames because `frames_drawn` can stay 0 in headless mode |
+| eval runtime errors only appeared in debug output and a null result looked mysterious | A read-only debug mark captures only stderr produced by this command (without advancing the `godot_get_debug_output` cursor); eval responses carry `runtime_error` / `runtime_errors` + `hint`, and a null `note` names the captured error; `previously freed` errors suggest `call_deferred("queue_free")` |
+| Calling `queue_free()` on a node while its `_input` callback runs caused freed-access errors in debug mode | Skill, eval `@note` and tool descriptions state the lifecycle rule: defer freeing a node that is executing a callback; runtime errors of that shape also carry the fix suggestion |
+| Plugin-launched background engine left running after a development round | Skill, resident prompt and the `godot_run_project` response (`cleanup_hint`) all tell the model to finish with `godot_stop_project`; adopted external instances use F8 / quit in-game |
+
+Verified: **163 tests pass** (new `project-path` / `screenshot-output` / `eval-runtime` groups); live Godot 4.8.stable (Steam build) runs checked windowed screenshots creating deep missing folders and resolving `user://`, readable errors for relative and `res://` paths, `--import` actually producing `.import`, no bogus 1 for the first fps reading, and the captured `SCRIPT ERROR` runtime format.
 
 ### Not covered
 
@@ -223,7 +239,7 @@ Only one user-visible change: **0.2.0 requires DSH ≥ 0.3.0**. Tool names, para
 
 ```bash
 npm run check     # plugin contract
-npm test          # regression tests (parameter wrapper, await_signal, activation gate, batch, JSON/validation/project generation — 138 tests)
+npm test          # regression tests (parameter wrapper, await_signal, activation gate, batch, paths/screenshots/eval runtime, JSON/validation/project generation — 163 tests)
 npm run docs:params   # regenerate the command/action index from the server source
 
 # on-machine regression that needs a Godot binary (signal argument passing; this project verifies on 4.8)

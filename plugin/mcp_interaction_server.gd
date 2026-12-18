@@ -713,7 +713,7 @@ func _cmd_batch(params: Dictionary) -> void:
 
 
 # --- Screenshot ---
-## @note Pass save_path to have the game write the PNG and return its path; without it the PNG comes back as base64 in data.
+## @note Pass save_path (absolute OS path or user://) to have the game write the PNG and return its path; missing parent directories are created. Without save_path the PNG comes back as base64 in data. Errors name the Godot error (ERR_FILE_*).
 func _cmd_screenshot(params: Dictionary) -> void:
 	# Wait one frame so the viewport is fully rendered
 	await get_tree().process_frame
@@ -725,21 +725,58 @@ func _cmd_screenshot(params: Dictionary) -> void:
 	# 直接写盘：base64 往返既占传输与上下文，又逼调用方再解码一次落盘。
 	var save_path: String = str(params.get("save_path", ""))
 	if not save_path.is_empty():
-		var err: Error = image.save_png(save_path)
-		if err != OK:
+		var target_path: String = save_path
+		var is_res_path: bool = save_path.begins_with("res://")
+		if save_path.begins_with("user://"):
+			target_path = ProjectSettings.globalize_path(save_path)
+		elif not is_res_path and not _is_os_absolute_path(save_path):
 			_send_response({
-				"error": "Failed to save screenshot to %s (error %d)" % [save_path, err],
-				"hint": "Pass an absolute OS path (e.g. C:/tmp/shot.png) or a user:// path. res:// is read-only while the game runs.",
-				"width": image.get_width(),
-				"height": image.get_height(),
+				"error": "save_path must be an absolute OS path or a user:// path: %s" % save_path,
+				"path": save_path,
+				"hint": "Examples: C:/tmp/shots/shot.png (missing folders are created automatically) or user://screenshots/shot.png. res:// is read-only while the game runs.",
 			})
 			return
-		_send_response({
+		var directory_created: bool = false
+		var parent_dir: String = ""
+		if not is_res_path:
+			parent_dir = target_path.get_base_dir()
+			if not parent_dir.is_empty() and not DirAccess.dir_exists_absolute(parent_dir):
+				var mk_err: int = DirAccess.make_dir_recursive_absolute(parent_dir)
+				if mk_err != OK:
+					_send_response({
+						"error": "Could not create screenshot directory %s (%s / error %d)" % [parent_dir, _error_name(mk_err), mk_err],
+						"error_code": mk_err,
+						"error_name": _error_name(mk_err),
+						"directory": parent_dir,
+						"width": image.get_width(),
+						"height": image.get_height(),
+						"hint": "Use a writable absolute OS path (e.g. C:/tmp/shots/shot.png) or a user:// path; missing parent directories are created automatically. res:// is read-only while the game runs.",
+					})
+					return
+				directory_created = true
+		var err: int = image.save_png(target_path)
+		if err != OK:
+			_send_response({
+				"error": "Failed to save screenshot to %s (%s / error %d)" % [save_path, _error_name(err), err],
+				"error_code": err,
+				"error_name": _error_name(err),
+				"path": save_path,
+				"width": image.get_width(),
+				"height": image.get_height(),
+				"hint": "Pass a writable absolute OS path (e.g. C:/tmp/shots/shot.png) or a user:// path; missing parent directories are created automatically. res:// is read-only while the game runs. Check that the target is a file path, not an existing directory.",
+			})
+			return
+		var payload: Dictionary = {
 			"success": true,
 			"path": save_path,
 			"width": image.get_width(),
 			"height": image.get_height(),
-		})
+		}
+		if target_path != save_path:
+			payload["resolved_path"] = target_path
+		if directory_created:
+			payload["directory_created"] = true
+		_send_response(payload)
 		return
 
 	var png_buffer: PackedByteArray = image.save_png_to_buffer()
@@ -751,6 +788,32 @@ func _cmd_screenshot(params: Dictionary) -> void:
 		"height": image.get_height(),
 		"hint": "Pass save_path next time to have the game write the PNG itself instead of returning base64.",
 	})
+
+
+## 是否是绝对文件系统路径（POSIX `/...`、Windows `C:/...` 或 `C:\...`、UNC）。
+func _is_os_absolute_path(path: String) -> bool:
+	if path.begins_with("/") or path.begins_with("\\\\"):
+		return true
+	if path.length() >= 3 and path[1] == ":" and (path[2] == "/" or path[2] == "\\"):
+		return true
+	return false
+
+
+## 把 Godot Error 枚举翻成可读名字：只回 error 7 等于让人猜。
+func _error_name(err: int) -> String:
+	match err:
+		OK: return "OK"
+		ERR_FILE_NOT_FOUND: return "ERR_FILE_NOT_FOUND"
+		ERR_FILE_BAD_PATH: return "ERR_FILE_BAD_PATH"
+		ERR_FILE_NO_PERMISSION: return "ERR_FILE_NO_PERMISSION"
+		ERR_FILE_ALREADY_IN_USE: return "ERR_FILE_ALREADY_IN_USE"
+		ERR_FILE_CANT_OPEN: return "ERR_FILE_CANT_OPEN"
+		ERR_FILE_CANT_WRITE: return "ERR_FILE_CANT_WRITE"
+		ERR_FILE_UNRECOGNIZED: return "ERR_FILE_UNRECOGNIZED"
+		ERR_INVALID_PARAMETER: return "ERR_INVALID_PARAMETER"
+		ERR_PARAMETER_RANGE_ERROR: return "ERR_PARAMETER_RANGE_ERROR"
+		ERR_OUT_OF_MEMORY: return "ERR_OUT_OF_MEMORY"
+		_: return "error_" + str(err)
 
 
 # --- Click ---
@@ -1017,7 +1080,7 @@ func _string_to_keycode(key_str: String) -> int:
 
 
 # --- Eval: Execute arbitrary GDScript at runtime ---
-## @note Code is wrapped in `func _run():` — write `return <expr>` to get a value; a bare expression only yields null. Dictionary keys must be quoted: return {"need": 1}, not {need: 1}. Do not use `:=` on a Variant (dict.get(), array[i]): write `var x: Variant = ...` or plain `=`. Variables declared inside if/for/while are block-scoped. `$Path` and `self` refer to the detached eval Node, not your scene: use get_tree().root.get_node("/root/..."). Runtime errors do not raise into eval; their backtrace appears in godot_get_debug_output.
+## @note Code is wrapped in `func _run():` — write `return <expr>` to get a value; a bare expression only yields null. Dictionary keys must be quoted: return {"need": 1}, not {need: 1}. Do not use `:=` on a Variant (dict.get(), array[i]): write `var x: Variant = ...` or plain `=`. Variables declared inside if/for/while are block-scoped. `$Path` and `self` refer to the detached eval Node, not your scene: use get_tree().root.get_node("/root/..."). Runtime errors do not raise into eval; their backtrace appears in godot_get_debug_output (the plugin also attaches runtime_error when it captures it). Do not queue_free() a node while its _input/_process callback is still running — use call_deferred("queue_free") or free it afterward.
 func _cmd_eval(params: Dictionary) -> void:
 	if _local_debugger:
 		_send_response({"error": EVAL_DEBUGGER_REFUSAL, "diagnosis": "debugger-trap", "next": "run the code with godot_run_headless --script, or restart the instance without debug:true"})
@@ -1380,11 +1443,34 @@ func _cmd_pause(params: Dictionary) -> void:
 
 # --- Get Performance ---
 func _cmd_get_performance(_params: Dictionary) -> void:
-	_send_response({
+	var raw_fps: float = Performance.get_monitor(Performance.TIME_FPS)
+	var process_time: float = Performance.get_monitor(Performance.TIME_PROCESS)
+	var physics_time: float = Performance.get_monitor(Performance.TIME_PHYSICS_PROCESS)
+	var process_frames: int = Engine.get_process_frames()
+	var elapsed_ms: int = Time.get_ticks_msec()
+	# 启动头几帧引擎的 FPS 监视器还没预热，常给出 1 这种失真读数。预热窗口内
+	# 改用 1/frame_time；若监视器仍报个位数而帧时间正常，也按可疑处理。连帧
+	# 时间都没出来时返回 null，不把 1 当成真实帧率让人误判。注意用
+	# get_process_frames() 而不是 get_frames_drawn()：--headless 不渲染，
+	# 后者可能永远停在 0。
+	var provisional: bool = process_frames < 8 or elapsed_ms < 2000 or (elapsed_ms < 3000 and raw_fps < 10.0 and process_time > 0.000001)
+	var fps_value: Variant = raw_fps
+	var fps_source: String = "engine_monitor"
+	if provisional:
+		if process_time > 0.000001:
+			fps_value = 1.0 / process_time
+			fps_source = "1/frame_time"
+		else:
+			fps_value = null
+			fps_source = "unavailable"
+	var payload: Dictionary = {
 		"success": true,
-		"fps": Performance.get_monitor(Performance.TIME_FPS),
-		"frame_time": Performance.get_monitor(Performance.TIME_PROCESS),
-		"physics_frame_time": Performance.get_monitor(Performance.TIME_PHYSICS_PROCESS),
+		"fps": fps_value,
+		"fps_monitor": raw_fps,
+		"fps_provisional": provisional,
+		"fps_source": fps_source,
+		"frame_time": process_time,
+		"physics_frame_time": physics_time,
 		"memory_static": Performance.get_monitor(Performance.MEMORY_STATIC),
 		"memory_static_max": Performance.get_monitor(Performance.MEMORY_STATIC_MAX),
 		"object_count": Performance.get_monitor(Performance.OBJECT_COUNT),
@@ -1392,7 +1478,10 @@ func _cmd_get_performance(_params: Dictionary) -> void:
 		"object_orphan_node_count": Performance.get_monitor(Performance.OBJECT_ORPHAN_NODE_COUNT),
 		"render_total_objects": Performance.get_monitor(Performance.RENDER_TOTAL_OBJECTS_IN_FRAME),
 		"render_total_draw_calls": Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME)
-	})
+	}
+	if provisional:
+		payload["fps_note"] = "Startup snapshot (process_frames < 8, first 2 s, or monitor still reading <10 fps): fps is provisional (fps_monitor is the raw engine value); prefer frame_time or a later reading."
+	_send_response(payload)
 
 
 # --- Get Instance Info (identity / ownership) ---
@@ -1417,7 +1506,9 @@ func _cmd_get_instance_info() -> void:
 		# 加新命令或改现有命令的返回契约时同步 +1。
 		# 6: batch 命令；click 的 node_path/world_position；key_press 的 route；
 		#    warnings 附带 accepted_keys；spawn_node 校验属性名。
-		"protocol": 6,
+		# 7: screenshot 自动建目录 / 错误名 + resolved_path；get_performance 的
+		#    provisional fps（fps_provisional/fps_source/fps_note）。
+		"protocol": 7,
 	})
 
 

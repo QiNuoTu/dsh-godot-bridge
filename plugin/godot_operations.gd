@@ -665,6 +665,10 @@ func load_sprite(params):
     var texture = load(full_texture_path)
     if not texture:
         printerr("Failed to load texture: " + full_texture_path)
+        if FileAccess.file_exists(full_texture_path):
+            printerr("The file exists but Godot has no imported resource for it yet (missing .import). Run godot_headless_op with operation \"import_resources\" first, or open the project once in the editor.")
+        else:
+            printerr("Texture file not found under res://; check the path relative to the project root.")
         quit(1)
     
     if debug_mode:

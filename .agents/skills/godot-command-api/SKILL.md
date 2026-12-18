@@ -28,7 +28,11 @@ whenToUse: 调用 godot_command 前后；遇到命令无响应、参数被忽略
 - 不要对 Variant 用 `:=`（`dict.get("k")`、`array[i]`）：写 `var x: Variant = ...` 或普通 `var x = ...`。
 - `if` / `for` / `while` 里声明的变量是块作用域，块外不可见；需要后续使用时在块外先声明。
 - `$NodePath` 与 `self` 指向的是游离 Node，不是你的场景；用 `get_tree().root.get_node("/root/...")` 或 `get_tree().current_scene.get_node(...)`。
-- 运行时错误不会抛进 eval：返回值是 `null`，真正的 backtrace 只在 `godot_get_debug_output` 里。编译失败时回执带 `parse_error`（Godot 原话）、`error_line_in_your_code`，命中常见坑时还有 `eval_fix`。
+- 运行时错误不会抛进 eval：返回值是 `null`，插件会把本次命令产生的 `SCRIPT ERROR` 抓进回执的 `runtime_error` / `runtime_errors`（完整回溯仍在 `godot_get_debug_output`）。编译失败时回执带 `parse_error`（Godot 原话）、`error_line_in_your_code`，命中常见坑时还有 `eval_fix`。
+- 调试态不要在节点正在执行 `_input` / `_process` 时 `queue_free()` 它，否则后续访问容易触发 `previously freed`；用 `call_deferred("queue_free")`，或等回调返回后再释放。回执遇到这类 freed 错误会直接给出这条建议。
+- `project_path` 可以传相对路径（`.` / `./game` / `neon_shaker`）：所有工具都按 workspace 根解析成绝对路径，不再把 `.` 原样交给 Godot。
+- 截图 `godot_screenshot` 会自动创建不存在的父目录（绝对路径 / `user://`）、把 Godot 错误翻译成 `ERR_FILE_*` + `hint`，并在宿主有附件服务时把 PNG 作为 image block 直接回传（同时保留 JSON 的 `path`）；`godot_headless_op(operation: "import_resources")` 用于新资源缺 `.import` 时的导入。
+- 一轮开发完成后调用 `godot_stop_project` 关闭插件启动的后台引擎（外部接入的实例用编辑器 F8 或游戏内退出）。`godot_ping` 的 `fps` 在启动瞬间会标 `fps_provisional: true` 并改用 `1/frame_time`，别把首读的 1 当真实帧率。
 
 ## 三条硬规则
 

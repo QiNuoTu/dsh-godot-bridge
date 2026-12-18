@@ -26,12 +26,18 @@ import { clipText, parseValidateReport } from '../lib/validate-report.mjs'
  * @returns {Array}  官方工具定义数组
  */
 export function createHeadlessTools(defineTool, rt) {
+  async function projectOf(args, exec) {
+    if (typeof rt.resolveProjectPath === 'function') return await rt.resolveProjectPath(args.project_path, exec)
+    const root = await rt.getWorkspaceRoot(exec)
+    return args.project_path || root
+  }
+
   return [
     defineTool({
       name: 'godot_run_headless',
-      description: 'Run the project, a scene or a test script headlessly as a NON-INTERACTIVE batch: `godot --headless --path <project> [--quit-after N] [--script <script.gd>]`, spawned through the unconfined subprocess service so user:// writes never hit the file sandbox (a shell-launched headless Godot dies with signal 11). IMPORTANT: pass quit_after, or make the script call get_tree().quit() - otherwise a headless scene loops forever and this tool kills it on timeout. Returns stdout, stderr, exit code, and a sandbox-crash diagnosis when applicable.',
+      description: 'Run the project, a scene or a test script headlessly as a NON-INTERACTIVE batch: `godot --headless --path <project> [--quit-after N] [--script <script.gd>]`, spawned through the unconfined subprocess service so user:// writes never hit the file sandbox (a shell-launched headless Godot dies with signal 11). Relative project_path values (including ".") resolve against the workspace root before spawning, so res:// scripts are found. IMPORTANT: pass quit_after, or make the script call get_tree().quit() - otherwise a headless scene loops forever and this tool kills it on timeout. Returns stdout, stderr, exit code, and a sandbox-crash diagnosis when applicable.',
       properties: {
-        project_path: { type: 'string', description: 'Godot project path (default: current session workspace)' },
+        project_path: { type: 'string', description: 'Godot project path (default: current session workspace; relative values resolve against it)' },
         scene: { type: 'string', description: 'Optional scene to run relative to the project, e.g. scenes/main/main_menu.tscn' },
         script: { type: 'string', description: 'Optional GDScript (project-relative; with or without res:// prefix) to run instead of the project, e.g. tests/run_logic.gd. The script must call get_tree().quit() when done.' },
         quit_after: { type: 'number', description: 'Forward `--quit-after N` to Godot: quit after N frames (Godot 4.x). Use this for a bounded main-loop smoke test.' },
@@ -40,8 +46,7 @@ export function createHeadlessTools(defineTool, rt) {
       },
       timeoutMs: 130000,
       async execute(args, exec) {
-        const root = await rt.getWorkspaceRoot(exec)
-        const projectPath = args.project_path || root
+        const projectPath = await projectOf(args, exec)
         if (!projectPath) return { error: 'project_path is required (workspace root unavailable)' }
         const gp = await rt.resolveGodotPath(args.godot_path)
         if (!gp) return { error: GODOT_PATH_GUIDANCE }
@@ -88,22 +93,37 @@ export function createHeadlessTools(defineTool, rt) {
 
     defineTool({
       name: 'godot_headless_op',
-      description: 'Run a headless Godot static operation (no running game needed): spawns `godot --headless --path <project> --script godot_operations.gd <operation> <paramsJson>`. Operations: create_scene, add_node, load_sprite, export_mesh_library, save_scene, get_uid, resave_resources, read_scene (parse a .tscn to JSON), modify_node, remove_node, attach_script, create_resource, manage_resource, manage_scene_signals, manage_theme_resource, manage_scene_structure.',
+      description: 'Run a headless Godot static operation (no running game needed): spawns `godot --headless --path <project> --script godot_operations.gd <operation> <paramsJson>`. Operations: create_scene, add_node, load_sprite, export_mesh_library, save_scene, get_uid, resave_resources, read_scene (parse a .tscn to JSON), modify_node, remove_node, attach_script, create_resource, manage_resource, manage_scene_signals, manage_theme_resource, manage_scene_structure. Also import_resources: runs `godot --headless --path <project> --import` so new PNG/GLB/audio files get their .import entries and become loadable by load_sprite / create_resource (run it after adding raw assets). Relative project_path values resolve against the workspace root.',
       required: ['operation'],
       properties: {
         operation: { type: 'string', enum: HEADLESS_OPS, description: 'Operation to run' },
         params: { type: 'object', additionalProperties: true, description: 'Operation parameters (project-relative paths; see godot_operations.gd)' },
-        project_path: { type: 'string', description: 'Godot project path (default: current session workspace)' },
+        project_path: { type: 'string', description: 'Godot project path (default: current session workspace; relative values resolve against it)' },
         godot_path: { type: 'string', description: 'Godot executable (default: the godotPath setting, then the godot command on PATH)' },
         ops_script: { type: 'string', description: 'Override path to godot_operations.gd' },
       },
-      timeoutMs: 60000,
+      timeoutMs: 120000,
       async execute(args, exec) {
-        const root = await rt.getWorkspaceRoot(exec)
-        const projectPath = args.project_path || root
+        const projectPath = await projectOf(args, exec)
         if (!projectPath) return { error: 'project_path is required (workspace root unavailable)' }
         const gp = await rt.resolveGodotPath(args.godot_path)
         if (!gp) return { error: GODOT_PATH_GUIDANCE }
+        if (String(args.operation) === 'import_resources') {
+          const res = await rt.runGodotHeadless(gp, projectPath, ['--import'], exec.signal)
+          if (res.spawnError) return { error: 'headless spawn failed: ' + res.spawnError }
+          const diagnosis = rt.diagnoseCrash(res.out, res.err)
+          const exitCode = typeof res.exitCode === 'number' && Number.isFinite(res.exitCode) ? res.exitCode : null
+          return {
+            success: exitCode === 0,
+            operation: 'import_resources',
+            project_path: projectPath,
+            exit_code: exitCode,
+            stdout: res.out,
+            stderr: res.err,
+            ...(exitCode === 0 ? { note: 'Godot imported project resources (.import files updated). Retry load_sprite / create_resource / manage_resource now.' } : {}),
+            ...(diagnosis || {}),
+          }
+        }
         const ops = await rt.resolveScriptFile('godot_operations.gd', args.ops_script)
         const res = await rt.runHeadless(gp, projectPath, ops, [String(args.operation), JSON.stringify(args.params || {})], exec.signal)
         if (res.spawnError) return { error: 'headless spawn failed: ' + res.spawnError }
@@ -128,6 +148,12 @@ export function createHeadlessTools(defineTool, rt) {
         // fail only when the operation produced no usable output.
         const failed = res.err.indexOf('Failed to') >= 0 && !producedJson && parsed === null
         const diagnosis = rt.diagnoseCrash(res.out, res.err)
+        const stderrText = String(res.err || '')
+        const importHint = !failed && res.exitCode === 0
+          ? null
+          : (/Failed to load texture|Failed loading resource|No loader found|not been imported|Failed to load resource/i.test(stderrText)
+            ? 'If the asset file exists but has no .import entry yet, run godot_headless_op(operation: "import_resources", project_path: <project>) first, then retry this operation.'
+            : null)
         return {
           success: !failed && res.exitCode === 0,
           operation: args.operation,
@@ -135,6 +161,7 @@ export function createHeadlessTools(defineTool, rt) {
           exit_code: res.exitCode,
           output: parsed !== null ? parsed : res.out,
           stderr: res.err,
+          ...(importHint ? { hint: importHint } : {}),
           ...(diagnosis || {}),
         }
       },
@@ -146,14 +173,13 @@ export function createHeadlessTools(defineTool, rt) {
       required: ['script_path'],
       properties: {
         script_path: { type: 'string', description: 'GDScript path relative to project, e.g. scripts/player.gd' },
-        project_path: { type: 'string', description: 'Godot project path (default: current session workspace)' },
+        project_path: { type: 'string', description: 'Godot project path (default: current session workspace; relative values resolve against it)' },
         godot_path: { type: 'string', description: 'Godot executable (default: the godotPath setting, then the godot command on PATH)' },
         validate_script: { type: 'string', description: 'Override path to validate_script.gd' },
       },
       timeoutMs: 60000,
       async execute(args, exec) {
-        const root = await rt.getWorkspaceRoot(exec)
-        const projectPath = args.project_path || root
+        const projectPath = await projectOf(args, exec)
         if (!projectPath) return { error: 'project_path is required (workspace root unavailable)' }
         const scriptPath = String(args.script_path || '')
         if (!/\.gd$/i.test(scriptPath)) return { error: 'validate_script only checks GDScript (.gd) files' }

@@ -67,7 +67,7 @@ export const COMMANDS = [
 
 /** godot_headless_op 的静态操作枚举（godot_operations.gd）。 */
 export const HEADLESS_OPS = [
-  'create_scene', 'add_node', 'load_sprite', 'export_mesh_library',
+  'import_resources', 'create_scene', 'add_node', 'load_sprite', 'export_mesh_library',
   'save_scene', 'get_uid', 'resave_resources', 'read_scene',
   'modify_node', 'remove_node', 'attach_script', 'create_resource',
   'manage_resource', 'manage_scene_signals', 'manage_theme_resource',
@@ -136,7 +136,7 @@ export const GODOT_KEYCODES = {
  */
 export const SKILL = {
   name: 'godot-bridge',
-  description: 'Drive Godot 4.x with the godot_* tools: launch or adopt an instance, inject input, inspect scenes, screenshot, eval, headless runs, export. Load before any Godot work — Godot must start through these tools, never a shell, or it dies with signal 11.',
+  description: 'Drive Godot 4.x with the godot_* tools: launch or adopt an instance, inject input, inspect scenes, screenshot (inline image), eval, batch commands, headless runs, export. Load before any Godot work — Godot must start through these tools, never a shell, or it dies with signal 11.',
   source: 'dsh-godot-bridge',
   content: [
     '# Driving Godot 4.x with the godot_* tools',
@@ -161,24 +161,25 @@ export const SKILL = {
     '',
     '## eval — the wrapper and its sharp edges',
     '',
-    '`eval` wraps your snippet in `func _run():` (a detached Node). Write `return expr`; a bare expression yields null. Quote dictionary keys: `return {"need": 1}`, never `{need: 1}`. Avoid `:=` on a Variant (`dict.get()`, `array[i]`): use `var x: Variant = ...` or plain `=`. if/for/while variables are block-scoped. `$Path` / `self` / scene names are out of scope: use `get_tree().root.get_node("/root/...")`. Runtime errors do not raise into eval; the result is null and the backtrace is only in `godot_get_debug_output`. Compile failures return `parse_error`, `error_line_in_your_code`, and `eval_fix`.',
+    '`eval` wraps your snippet in `func _run():` (a detached Node). Write `return expr`; a bare expression yields null. Quote dictionary keys: `return {"need": 1}`, never `{need: 1}`. Avoid `:=` on a Variant (`dict.get()`, `array[i]`): use `var x: Variant = ...` or plain `=`. if/for/while variables are block-scoped. `$Path` / `self` / scene names are out of scope: use `get_tree().root.get_node("/root/...")`. Runtime errors do not raise: they are attached as `runtime_error` (else in `godot_get_debug_output`); never `queue_free()` a node while its `_input`/`_process` runs — defer it. Compile failures return `parse_error`, `error_line_in_your_code`, `eval_fix`.',
     '',
     '## Batch commands — fewer round trips',
     '',
-    '`godot_command({commands: [{command, params}, ...]})` runs several commands in ONE call and one round trip, in order, returning `{success, count, results: [{command, ...response}]}`. Use it for eval/click/key sequences. `godot_command_spec({commands: [...]})` looks up up to 12 commands at once.',
+    '`godot_command({commands: [{command, params}, ...]})` runs several commands in ONE call, in order, returning `{results: [{command, ...response}]}`. `godot_command_spec({commands: [...]})` returns up to 12 slices at once.',
     '',
     '## Input injection — when an event seems missing',
     '',
-    '`key_press` with `key` is a one-frame tap (auto-released); hold with `{action, pressed}`. If a UI handler ignores an injected key, retry with `route: "viewport"` (Viewport.push_input) or send the matching action (e.g. `ui_cancel`). For `click`, avoid guessing 3D screen coords: pass `node_path` (Control centre or Node3D unprojected) or `world_position: {x,y,z}` instead of x/y.',
+    '`key_press` with `key` is a one-frame tap (auto-released); hold with `{action, pressed}`. If a UI handler ignores a key, retry with `route: "viewport"` (Viewport.push_input) or send the matching action (e.g. `ui_cancel`). For `click`, avoid guessing 3D coords: pass `node_path` (Control centre or Node3D unprojected) or `world_position: {x,y,z}`.',
     '',
     '## Result shape — why run_code says "invalid-output"',
     '',
-    'Every result you return must be lossless JSON: strings, finite numbers, booleans, null, arrays, plain objects. NO `undefined`, `NaN`, `Infinity`, `-0`, `Map`/`Set`/`Date`/`Buffer`, class instances or circular references. If the host answers `program completion must be lossless JSON`, the fault is the completion value, not Godot: guard optional fields with `?? null` (`{ value: maybe ?? null }`), or return `JSON.parse(JSON.stringify(x))`. `godot_*` results are snake_case (`exit_code`, `project_path`, `debugger_trace`); `json_formatted` means it was already normalized (read what changed).',
+    'Every result must be lossless JSON: strings, finite numbers, booleans, null, arrays, plain objects. NO `undefined`, `NaN`, `Infinity`, `-0`, Map/Set/Date, class instances or cycles. If the host answers `program completion must be lossless JSON`, guard optional fields with `?? null` (`{ value: maybe ?? null }`) or return `JSON.parse(JSON.stringify(x))`. godot_* results are snake_case; `json_formatted` means the bridge already normalized it (read what changed).',
     '',
     '## Usual flow',
     '',
     '1. `godot_run_project` (installs the autoload; stale ones are rejected — stop and rerun to rewrite `autoload/mcp_interaction_server.gd`)',
-    '2. `godot_ping` to confirm; 3. `godot_command` batch for scene/property/input, `godot_screenshot` (save_path) to look; 4. `godot_get_debug_output`; 5. `godot_validate_script` after edits.',
+    '2. `godot_ping` to confirm; 3. `godot_command` batch for scene/property/input, `godot_screenshot` to look; 4. `godot_get_debug_output`; 5. `godot_validate_script` after edits.',
+    '6. When the development round is done, call `godot_stop_project` so no background engine stays. `godot_screenshot` returns an inline image and creates missing save_path folders.',
   ].join('\n'),
 }
 
@@ -207,7 +208,7 @@ export const PROMPT_SECTIONS = [
   {
     name: 'godot-bridge:debug-eval',
     order: 153,
-    text: 'GODOT DEBUGGER / EVAL - godot_run_project runs WITHOUT the local debugger by default, so eval works. debug:true is DIAGNOSTIC mode: the debugger is attached, eval is refused, and a script error ends that run with a debugger_trace instead of hanging; use godot_run_headless --script to run code. eval wraps code in `func _run():` in a detached Node: write return expr, quote dict keys ({"k": v}), avoid := on Variant values, remember if/for vars are block-scoped, and use get_tree().root.get_node(...) instead of $Path. godot_command accepts commands=[{command, params}, ...] to run several commands in one call. key_press key is a one-frame tap; if a UI handler ignores it try route:"viewport" or action. click accepts node_path or world_position instead of guessed 3D screen coords.',
+    text: 'GODOT DEBUGGER / EVAL - godot_run_project runs WITHOUT the local debugger by default, so eval works. debug:true is DIAGNOSTIC mode: the debugger is attached, eval is refused, and a script error ends that run with a debugger_trace instead of hanging; use godot_run_headless --script to run code. eval wraps code in `func _run():` in a detached Node: write return expr, quote dict keys ({"k": v}), avoid := on Variant values, remember if/for vars are block-scoped, and use get_tree().root.get_node(...) instead of $Path. eval runtime errors are returned as runtime_error; never queue_free() a node while its _input/_process callback runs - defer it. godot_command accepts commands=[{command, params}, ...] to run several commands in one call. key_press key is a one-frame tap; if a UI handler ignores it try route:"viewport" or action. click accepts node_path or world_position instead of guessed 3D screen coords. godot_screenshot returns an inline image block and creates missing save_path folders.',
   },
   {
     name: 'godot-bridge:result-shape',
@@ -217,6 +218,6 @@ export const PROMPT_SECTIONS = [
   {
     name: 'godot-bridge:instance-ownership',
     order: 152,
-    text: 'GODOT INSTANCE OWNERSHIP - NEVER terminate Godot processes yourself (taskkill, Stop-Process, ...): a user/editor-launched instance shares the editor process, so killing it takes the whole editor down, which is why godot_stop_project refuses such instances. godot_run_project ADOPTS a running instance of the same project (external:true) instead of starting a duplicate. To stop a user instance, have the user press F8 in the editor or send eval get_tree().quit(); pass port=<free> for a fresh plugin-managed instance.',
+    text: 'GODOT INSTANCE OWNERSHIP - NEVER terminate Godot processes yourself (taskkill, Stop-Process, ...): a user/editor-launched instance shares the editor process, so killing it takes the whole editor down, which is why godot_stop_project refuses such instances. godot_run_project ADOPTS a running instance of the same project (external:true) instead of starting a duplicate. To stop a user instance, have the user press F8 in the editor or send eval get_tree().quit(); pass port=<free> for a fresh plugin-managed instance. When a development round is finished, call godot_stop_project so no background Godot engine is left running.',
   },
 ]
