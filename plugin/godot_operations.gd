@@ -1212,6 +1212,40 @@ func save_scene(params):
         printerr("Failed to pack scene (save_scene): " + str(result))
 
 # Helper: Convert a JSON value to the correct Godot type based on a node's property type
+# Property-name helpers: an unknown key used to be passed straight to
+# Object.set() and silently ignored (or printed an engine error). Headless
+# callers deserve the actual property list, not a guessing game.
+func _is_known_property(obj, prop_name: String) -> bool:
+    for prop in obj.get_property_list():
+        if str(prop.get("name", "")) == prop_name:
+            return true
+    return false
+
+func _available_property_names(obj) -> Array:
+    var names: Array = []
+    for prop in obj.get_property_list():
+        var n: String = str(prop.get("name", ""))
+        if n.is_empty() or names.has(n):
+            continue
+        var usage = int(prop.get("usage", 0))
+        if usage != 0 and (usage & PROPERTY_USAGE_EDITOR) == 0:
+            continue
+        names.append(n)
+    return names
+
+func _report_unknown_properties(obj, missing: Array, context: String) -> void:
+    var names: Array = _available_property_names(obj)
+    if names.is_empty():
+        for prop in obj.get_property_list():
+            var n: String = str(prop.get("name", ""))
+            if not n.is_empty() and not names.has(n):
+                names.append(n)
+    printerr("Unknown property(ies) on " + context + ": " + ", ".join(PackedStringArray(missing)))
+    if names.size() > 80:
+        printerr("Available properties (first 80 of %d): %s" % [names.size(), ", ".join(PackedStringArray(names.slice(0, 80)))])
+    else:
+        printerr("Available properties: " + ", ".join(PackedStringArray(names)))
+
 func _convert_property_value(node, prop_name, value):
     for prop in node.get_property_list():
         if prop["name"] == prop_name:
@@ -1445,8 +1479,15 @@ func modify_node(params):
         printerr("Node not found: " + params.node_path)
         quit(1)
 
-    # Set properties with type conversion
+    # Set properties with type conversion; unknown names fail loudly with the real list.
     var properties = params.properties
+    var missing_props = []
+    for prop_name in properties:
+        if not _is_known_property(target, str(prop_name)):
+            missing_props.append(str(prop_name))
+    if not missing_props.is_empty():
+        _report_unknown_properties(target, missing_props, target.get_class() + " (" + str(target.get_path()) + ")")
+        quit(1)
     for prop_name in properties:
         var raw_value = properties[prop_name]
         var converted_value = _convert_property_value(target, prop_name, raw_value)
@@ -1622,6 +1663,13 @@ func create_resource(params):
     # Set properties if provided
     if params.has("properties"):
         var properties = params.properties
+        var missing_props = []
+        for prop_name in properties:
+            if not _is_known_property(resource, str(prop_name)):
+                missing_props.append(str(prop_name))
+        if not missing_props.is_empty():
+            _report_unknown_properties(resource, missing_props, str(resource_type))
+            quit(1)
         for prop_name in properties:
             var raw_value = properties[prop_name]
             var converted_value = _convert_property_value(resource, prop_name, raw_value)
@@ -1673,6 +1721,13 @@ func manage_resource(params):
             quit(1)
         var res = ResourceLoader.load(full_path)
         var properties = params.get("properties", {})
+        var missing_props = []
+        for prop_name in properties:
+            if not _is_known_property(res, str(prop_name)):
+                missing_props.append(str(prop_name))
+        if not missing_props.is_empty():
+            _report_unknown_properties(res, missing_props, str(res.get_class()))
+            quit(1)
         for prop_name in properties:
             var raw_value = properties[prop_name]
             var converted_value = _convert_property_value(res, prop_name, raw_value)

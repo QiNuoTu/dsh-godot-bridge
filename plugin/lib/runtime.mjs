@@ -376,7 +376,7 @@ export function createRuntime(ctx, config, opts) {
   // 会显示"接管成功"而实际一条新行为都不生效。宁可明确报错，也不要无声降级。
   // 服务端在 get_instance_info 里上报 `protocol`；加新命令或改返回契约时两边
   // 一起 +1。
-  const PROTOCOL = 5
+  const PROTOCOL = 6
   function requireCurrentProtocol(inst) {
     const proto = Number(inst && inst.protocol)
     if (Number.isFinite(proto) && proto >= PROTOCOL) return null

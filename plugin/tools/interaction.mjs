@@ -37,20 +37,21 @@ function isTransportTimeout(resp) {
 }
 
 /**
- * 从捕获的 stdout/stderr 里取最后一条 Godot 的 Parse Error。
+ * 从捕获的 stdout/stderr 里取出全部 Godot Parse Error（按出现顺序）。
  *
  * Godot 的原始输出形如：
  *   SCRIPT ERROR: Parse Error: Mixed use of tabs and spaces for indentation.
  *      at: GDScript::reload (gdscript://-9223372010145446447.gd:10)
- * 第二行里的行号有用（能换算成用户片段的行号），但那个 `gdscript://-9223...`
+ * 第二行里的行号有用（能换算成用户片段的行号），那个 `gdscript://-9223...`
  * 是每次编译临时生成的路径，对调用方毫无意义，所以只取行号、不把路径带出去。
+ * 批处理里一条 batch 可能触发多个 eval 编译失败，所以这里保留全部，按序对应。
  *
- * @returns {{ message: string, wrappedLine: number|null }|null}
+ * @returns {Array<{ message: string, wrappedLine: number|null }>}
  */
-function lastParseError(text) {
-  if (!text) return null
+function parseErrorsIn(text) {
+  if (!text) return []
   const lines = String(text).split(/\r?\n/)
-  let found = null
+  const found = []
   for (let i = 0; i < lines.length; i++) {
     if (lines[i].indexOf('Parse Error:') < 0) continue
     const message = lines[i].replace(/^.*?Parse Error:/, 'Parse Error:').trim()
@@ -63,30 +64,41 @@ function lastParseError(text) {
         if (Number.isFinite(parsed)) wrappedLine = parsed
       }
     }
-    found = { message: message.slice(0, 300), wrappedLine }
+    found.push({ message: message.slice(0, 300), wrappedLine })
   }
   return found
 }
 
+function lastParseError(text) {
+  const all = parseErrorsIn(text)
+  return all.length > 0 ? all[all.length - 1] : null
+}
+
 /**
- * 等 stderr 追上。reload() 失败是同步打印的，但进程 stderr 经管道到这里的
- * 收集器有细微延迟，所以带短暂重试；拿不到就返回 null，回执里那些通用
- * 排查项仍然有效。
+ * 等 stderr 追上并取最近的 Parse Error。reload() 失败是同步打印的，但进程
+ * stderr 经管道到这里的收集器有细微延迟，所以带短暂重试；拿不到就返回 null。
  */
-async function readParseError(rt) {
-  if (typeof rt.peekDebugOutput !== 'function') return null
+async function readParseErrors(rt, minCount) {
+  if (typeof rt.peekDebugOutput !== 'function') return []
+  const need = Math.max(1, Number(minCount) || 1)
+  let latest = []
   for (let attempt = 0; attempt < 4; attempt++) {
     let text = ''
     try {
       text = rt.peekDebugOutput() || ''
     } catch (e) {
-      return null
+      return []
     }
-    const parsed = lastParseError(text)
-    if (parsed) return parsed
+    latest = parseErrorsIn(text)
+    if (latest.length >= need) return latest
     if (attempt < 3) await rt.sleep(60)
   }
-  return null
+  return latest
+}
+
+async function readParseError(rt) {
+  const all = await readParseErrors(rt, 1)
+  return all.length > 0 ? all[all.length - 1] : null
 }
 
 /**
@@ -103,6 +115,117 @@ function userLineFromParseError(parseError, userCodeStartLine) {
 }
 
 /**
+ * 根据 Parse Error 原话猜测最可能的写法坑，返回可执行的修正建议（不是替用户
+ * 改代码，而是把「猜谜」变成一句明确的话）。只覆盖最高频的两类：
+ *   - 字典字面量键没加引号：{need: 1} → {"need": 1}
+ *   - 对 Variant 用 := 推断类型：var x := dict.get("k")
+ */
+function evalFixHints(code, message) {
+  const fixes = []
+  const src = String(code || '')
+  const msg = String(message || '')
+  const declaredMatch = msg.match(/Identifier\s+"?([A-Za-z_]\w*)"?\s+not declared/i)
+  const declared = declaredMatch ? declaredMatch[1] : ''
+  const unquoted = []
+  const re = /([{,]\s*)([A-Za-z_]\w*)\s*:/g
+  let hit
+  while ((hit = re.exec(src)) !== null) {
+    if (!unquoted.includes(hit[2])) unquoted.push(hit[2])
+  }
+  if (declared && unquoted.includes(declared)) {
+    fixes.push('Dictionary keys must be quoted: write {"' + declared + '": ...} instead of {' + declared + ': ...}.')
+  } else if (declared && unquoted.length > 0) {
+    fixes.push('If that identifier is a dictionary key, quote it: {"' + unquoted[0] + '": ...}.')
+  }
+  if (/infer|Variant/i.test(msg) && /:=/.test(src)) {
+    fixes.push('Do not use := when the right side is a Variant (dict.get(), array[i]): write `var x: Variant = ...` or plain `var x = ...`.')
+  }
+  return fixes
+}
+
+/**
+ * 单条命令回执的公共后处理：传输超时诊断、eval 编译错误抓取与提示、
+ * await_signal 的下一步说明。单条与批量共用同一份逻辑，避免批量里漏掉。
+ */
+function decorateResponse(rt, command, params, resp, parseError, timeoutMs) {
+  if (isTransportTimeout(resp)) {
+    const trapped = rt.debuggerTrapResult(command)
+    if (trapped !== null) return trapped
+    return evalTimeoutResult(command, timeoutMs)
+  }
+  if (!resp || typeof resp !== 'object') return resp
+
+  // eval 编译失败：源码、行号都在 autoload 那侧拿不到——引擎把真正的
+  // "Parse Error: ..." 打到游戏进程的 stderr。插件这侧捕获得到，于是
+  // 顺手抓最后一条拼进回执，省掉「再调一次 godot_get_debug_output」。
+  if (command === 'eval' && Number(resp.error_code) > 0) {
+    if (parseError) {
+      // 只回 Godot 的原话；gdscript:// 那个临时路径每次编译都不同，
+      // 带出去只是噪音，行号已经单独给出。
+      resp.parse_error = parseError.message
+      const userLine = userLineFromParseError(parseError, resp.user_code_start_line)
+      if (userLine !== null) resp.error_line_in_your_code = userLine
+      const fixes = evalFixHints(params && params.code, parseError.message)
+      if (fixes.length > 0) resp.eval_fix = fixes.join(' ')
+      resp.hint = 'Godot said: ' + parseError.message
+        + (userLine !== null ? ' (line ' + userLine + ' of your snippet)' : '')
+        + '. ' + (fixes.length > 0 ? fixes.join(' ') + ' ' : '') + (resp.hint || '')
+    } else if (resp.hint) {
+      // 拿不到就明说，别让 hint 读起来像引用了上文却没有上文。
+      resp.hint = 'Godot printed no parse message for this failure. ' + resp.hint
+    }
+  }
+  if (command === 'eval' && resp.diagnosis === 'debugger-trap') {
+    resp.next = 'eval is disabled on an instance started with debug:true; use godot_run_headless --script, or restart without debug:true.'
+  }
+  if (command === 'await_signal' && resp.pending === true) {
+    resp.next = 'Listener registered. Trigger the action with another godot_command, then read the result with godot_command(await_signal_poll, {token: "' + resp.token + '"}). Poll before the timeout elapses.'
+  }
+  return resp
+}
+
+/** 单条命令的超时：params.timeout 是游戏侧上限，客户端留 3 秒回包余量。 */
+function effectiveTimeout(params, baseTimeout) {
+  let timeoutMs = Number(baseTimeout) > 0 ? Number(baseTimeout) : 15000
+  const innerTimeout = Number(params && params.timeout)
+  if (Number.isFinite(innerTimeout) && innerTimeout > 0) {
+    timeoutMs = Math.max(timeoutMs, Math.round(innerTimeout * 1000) + 3000)
+  }
+  return timeoutMs
+}
+
+/** 校验并归一化 commands 数组，错误在发请求前就返回，不浪费一次往返。 */
+function normalizeBatch(items) {
+  if (!Array.isArray(items)) return { error: 'commands must be an array of {command, params} items' }
+  if (items.length === 0) return { error: 'commands is empty: pass at least one {command, params} item' }
+  const out = []
+  for (let i = 0; i < items.length; i++) {
+    const item = items[i]
+    if (typeof item === 'string') {
+      if (item.length === 0) return { error: 'commands[' + i + '] is an empty command name' }
+      out.push({ command: item, params: {} })
+      continue
+    }
+    if (!item || typeof item !== 'object' || Array.isArray(item)) {
+      return { error: 'commands[' + i + '] must be {command, params} or a command name string' }
+    }
+    const extra = Object.keys(item).filter(function (k) { return k !== 'command' && k !== 'params' })
+    if (extra.length > 0) {
+      return { error: 'commands[' + i + '] has unknown key(s): ' + extra.join(', ') + '; accepted keys: command, params' }
+    }
+    if (typeof item.command !== 'string' || item.command.length === 0) {
+      return { error: 'commands[' + i + '].command is required' }
+    }
+    const params = item.params === undefined || item.params === null ? {} : item.params
+    if (typeof params !== 'object' || Array.isArray(params)) {
+      return { error: 'commands[' + i + '].params must be an object' }
+    }
+    out.push({ command: item.command, params: params })
+  }
+  return { items: out }
+}
+
+/**
  * @param {Function} defineTool 由 makeDefineTool(rt) 生成
  * @param {object}   rt         createRuntime() 的能力集合
  * @returns {Array}  官方工具定义数组
@@ -111,70 +234,68 @@ export function createInteractionTools(defineTool, rt) {
   return [
     defineTool({
       name: 'godot_command',
-      description: 'Send one command to the running game through its interaction server (auto-starts the derivable project when nothing answers, same as godot_run_project). Returns the game response JSON verbatim. For an unfamiliar command run godot_command_spec first: it gives that command\'s actions and parameter keys, and a misspelled or omitted key silently does nothing. eval wraps your snippet in `func _run():` and returns its value - write `return expr`, since a bare expression only produces null - and its runtime errors surface only in godot_get_debug_output. In key_press, `key` is a one-frame tap (auto-released); to hold a key use `action` + pressed. await_signal registers a listener and returns a token you poll with await_signal_poll - it does not block. Never launch Godot via pwsh/bash (signal 11); use godot_run_project.',
-      required: ['command'],
+      description: 'Send a command to the running game through its interaction server (auto-starts the derivable project when nothing answers, same as godot_run_project). Returns the game response JSON verbatim. BATCH: pass commands=[{command, params}, ...] (or command names) to run several commands in ONE tool call and ONE round trip; returns {success, count, results:[{command, ...response}, ...]} in order. For an unfamiliar command run godot_command_spec first: it gives that command\'s actions and parameter keys, and a misspelled key comes back with warnings plus accepted_keys. eval wraps your snippet in `func _run():` and returns its value - write `return expr` (a bare expression only produces null). In eval GDScript: quote dictionary keys ({"need": 1}, not {need: 1}); do not use `:=` on a Variant (dict.get()/array[i]) - write `var x: Variant = ...` or plain `=`; if/for/while declare block-scoped variables; `$Path`/`self` refer to a detached Node, use get_tree().root.get_node("/root/..."); runtime errors surface only in godot_get_debug_output. click accepts node_path (Control centre or Node3D unprojected position) or world_position instead of guessed 3D screen x/y. key_press `key` is a one-frame tap (auto-released); to hold use `action` + pressed; if a UI handler ignores a key try route:"viewport" or the matching action. await_signal registers a listener and returns a token you poll with await_signal_poll - it does not block. Never launch Godot via pwsh/bash (signal 11); use godot_run_project.',
       properties: {
-        command: { type: 'string', enum: COMMANDS, description: 'Command to execute in the game' },
+        command: { type: 'string', enum: COMMANDS, description: 'Command to execute in the game (omit when using commands)' },
         params: { type: 'object', additionalProperties: true, description: 'Command parameters as documented for that command (node_path, property, code, x/y, etc.)' },
-        timeout_ms: { type: 'number', description: 'Timeout in ms (default 15000; async commands like screenshot/eval/await_signal may need more)' },
+        commands: {
+          type: 'array',
+          items: { type: 'object', additionalProperties: true },
+          description: 'Batch: several {command, params} items run in order in one call (max recommended ~20). Each result is that command\'s normal response plus its command name.',
+        },
+        timeout_ms: { type: 'number', description: 'Timeout in ms for the whole call (default 15000; screenshot/eval/await_signal or a batch with slow steps may need more)' },
         project_path: { type: 'string', description: 'Godot project path to start when no game is running (default: session workspace if it holds project.godot)' },
       },
       timeoutMs: 60000,
       runtime: true,
       async execute(args, exec) {
-        const command = String(args.command)
-        const params = args.params || {}
-        // 工具层超时兜底：http_request / websocket 的 params.timeout 是**游戏侧**
-        // 上限。客户端上限若不比它大，两边会几乎同时到点，客户端先放弃——
-        // 服务端已经明确回报的业务超时（status_code 0 + 原因）就被掩盖成
-        // 传输超时。留 3 秒回包余量。
-        let timeoutMs = args.timeout_ms || 15000
-        const innerTimeout = Number(params.timeout)
-        if (Number.isFinite(innerTimeout) && innerTimeout > 0) {
-          timeoutMs = Math.max(timeoutMs, Math.round(innerTimeout * 1000) + 3000)
-        }
-
-        // await_signal 是两段式的，且**由调用方决定何时取结果**：
-        //   1) godot_command(await_signal, {node_path, signal_name, timeout})
-        //        -> { pending: true, token }
-        //   2) 施加动作（另一条命令，可以是并发的）
-        //   3) godot_command(await_signal_poll, {token})
-        //        -> { pending: false, received: true|false, timeout? }
-        // 客户端**不**自动轮询：那样会把工具调用整个占住，并发触发的命令
-        // 反而会被单连接服务器互相踢掉，最后拿到 expired。等待权交给调用方。
-        const resp = await rt.runGameCommand(command, params, timeoutMs, exec.signal)
-        if (isTransportTimeout(resp)) {
-          const trapped = rt.debuggerTrapResult(command)
-          if (trapped !== null) return trapped
-          return evalTimeoutResult(command, timeoutMs)
-        }
-
-        // eval 编译失败：源码、行号都在 autoload 那侧拿不到——引擎把真正的
-        // "Parse Error: ..." 打到游戏进程的 stderr。插件这侧捕获得到，于是
-        // 顺手抓最后一条拼进回执，省掉「再调一次 godot_get_debug_output」。
-        if (command === 'eval' && resp && Number(resp.error_code) > 0) {
-          const parseError = await readParseError(rt)
-          if (parseError) {
-            // 只回 Godot 的原话；gdscript:// 那个临时路径每次编译都不同，
-            // 带出去只是噪音，行号已经单独给出。
-            resp.parse_error = parseError.message
-            const userLine = userLineFromParseError(parseError, resp.user_code_start_line)
-            if (userLine !== null) resp.error_line_in_your_code = userLine
-            resp.hint = 'Godot said: ' + parseError.message
-              + (userLine !== null ? ' (line ' + userLine + ' of your snippet)' : '')
-              + '. ' + (resp.hint || '')
-          } else if (resp.hint) {
-            // 拿不到就明说，别让 hint 读起来像引用了上文却没有上文。
-            resp.hint = 'Godot printed no parse message for this failure. ' + resp.hint
+        if (args.commands !== undefined) {
+          const normalized = normalizeBatch(args.commands)
+          if (normalized.error) return { error: normalized.error }
+          const items = normalized.items
+          let timeoutMs = Number(args.timeout_ms) > 0 ? Number(args.timeout_ms) : 15000
+          for (const item of items) timeoutMs = Math.max(timeoutMs, effectiveTimeout(item.params, timeoutMs))
+          const resp = await rt.runGameCommand('batch', { commands: items }, timeoutMs, exec.signal)
+          if (isTransportTimeout(resp)) {
+            const trapped = rt.debuggerTrapResult('batch')
+            if (trapped !== null) return trapped
+            return evalTimeoutResult('batch', timeoutMs)
           }
+          if (!resp || !Array.isArray(resp.results)) return resp
+          // 批处理里失败的 eval 可能有多个：Parse Error 按 stderr 出现顺序对应。
+          const failedEvals = resp.results.filter(function (r) { return r && r.command === 'eval' && Number(r.error_code) > 0 }).length
+          const parseErrors = failedEvals > 0 ? await readParseErrors(rt, failedEvals) : []
+          let parseIndex = 0
+          const decorated = resp.results.map(function (row, i) {
+            const item = items[i] || { command: row && row.command, params: {} }
+            const command = (row && row.command) || item.command
+            let parseError = null
+            if (command === 'eval' && row && Number(row.error_code) > 0) {
+              // 若多条错误只抓到一部分，优先按序匹配；多出来的用最后一条兜底。
+              parseError = parseIndex < parseErrors.length
+                ? parseErrors[parseIndex]
+                : (parseErrors.length > 0 ? parseErrors[parseErrors.length - 1] : null)
+              parseIndex++
+            }
+            return decorateResponse(rt, command, item.params, row, parseError, timeoutMs)
+          })
+          return { ...resp, results: decorated }
         }
-        if (command === 'eval' && resp && resp.diagnosis === 'debugger-trap') {
-          resp.next = 'eval is disabled on an instance started with debug:true; use godot_run_headless --script, or restart without debug:true.'
+
+        if (typeof args.command !== 'string' || args.command.length === 0) {
+          return { error: 'command or commands is required' }
         }
-        if (command === 'await_signal' && resp && resp.pending === true) {
-          resp.next = 'Listener registered. Trigger the action with another godot_command, then read the result with godot_command(await_signal_poll, {token: "' + resp.token + '"}). Poll before the timeout elapses.'
+        const command = args.command
+        const params = args.params || {}
+        const timeoutMs = effectiveTimeout(params, args.timeout_ms)
+        const resp = await rt.runGameCommand(command, params, timeoutMs, exec.signal)
+
+        // eval 编译失败时去抓 stderr；非 eval 失败不翻调试输出。
+        let parseError = null
+        if (command === 'eval' && resp && Number(resp.error_code) > 0) {
+          parseError = await readParseError(rt)
         }
-        return resp
+        return decorateResponse(rt, command, params, resp, parseError, timeoutMs)
       },
     }),
 

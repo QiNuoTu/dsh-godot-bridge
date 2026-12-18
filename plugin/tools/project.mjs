@@ -47,6 +47,42 @@ function pickParams(operation, raw) {
   return { params: source }
 }
 
+/** 路径拼接：保留 base 的分隔符风格，避免把 Windows 路径混成半截反斜杠。 */
+function joinPath(base, sub) {
+  const head = String(base).replace(/[\\/]+$/, '')
+  const tail = String(sub).replace(/^[\\/]+|[\\/]+$/g, '')
+  if (!tail) return head
+  const sep = head.includes('\\') && !head.includes('/') ? '\\' : '/'
+  return head + sep + tail.split(/[\\/]+/).join(sep)
+}
+
+/**
+ * 校验相对子目录：拒绝绝对路径、盘符与 ..，防止 create_project 的
+ * directory 参数把项目写到 workspace 之外。
+ *
+ * @returns {string|null} 规范化后的相对路径；非法返回 null
+ */
+function normalizeSubdirectory(raw) {
+  const text = String(raw).trim().replace(/\\/g, '/')
+  if (!text) return null
+  if (text.startsWith('/') || /^[A-Za-z]:/.test(text)) return null
+  const parts = text.split('/').filter(function (p) { return p !== '' && p !== '.' })
+  if (parts.length === 0) return null
+  if (parts.some(function (p) { return p === '..' || /[<>:"|?*\u0000-\u001f]/.test(p) })) return null
+  return parts.join('/')
+}
+
+/** 由 project_name 生成默认子目录名：Neon Shaker -> neon_shaker。 */
+function slugForProject(name) {
+  const slug = String(name)
+    .normalize('NFKC')
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}]+/gu, '_')
+    .replace(/^_+|_+$/g, '')
+    .slice(0, 64)
+  return slug || 'godot_project'
+}
+
 /**
  * 写 project.godot 之前的一致性闸门。
  *
@@ -83,7 +119,7 @@ export function createProjectTools(defineTool, rt) {
   return [
     defineTool({
       name: 'godot_project_op',
-      description: 'One entry point for Godot project-file work; `operation` selects the branch and `params` carries that branch\'s keys (unknown keys are rejected, not ignored). create_project {project_name, dotnet?, features?} scaffolds a new project; features accepts an array, a comma string or a raw PackedStringArray(...) and always lands as a valid non-empty value (the engine version is read from the real Godot binary, never hardcoded). create_script {script_path, extends?, class_name?, methods?, source?} writes a GDScript file from a template or explicit source. Every project.godot write is checked first and refused if Godot could not parse it. set_setting {section, key, value, value_type?} writes one project.godot key, creating the section when missing; value_type is auto|raw|string|bool|int|float|string_array|vector2i. manage_autoloads {action: list|add|remove, name?, script_path?, enabled?} edits autoload singletons. manage_input_map {action: list|add|remove, action_name?, key?, keycode?, deadzone?} edits input actions using Godot 4 physical_keycode. manage_export_presets {action: list|add|remove, name?, platform?, runnable?} edits export_presets.cfg. export {preset_name, output_path, debug?, godot_path?} runs the headless export.',
+      description: 'One entry point for Godot project-file work; `operation` selects the branch and `params` carries that branch\'s keys (unknown keys are rejected, not ignored). create_project {project_name, directory?, dotnet?, features?} scaffolds a new project; when project_path is omitted it creates a new subfolder named after project_name under the workspace (e.g. Neon Shaker -> neon_shaker/) unless directory gives another relative subfolder, and returns the final project_path; pass project_path explicitly to target that exact folder. features accepts an array, a comma string or a raw PackedStringArray(...) and always lands as a valid non-empty value (the engine version is read from the real Godot binary, never hardcoded). create_script {script_path, extends?, class_name?, methods?, source?} writes a GDScript file from a template or explicit source. Every project.godot write is checked first and refused if Godot could not parse it. set_setting {section, key, value, value_type?} writes one project.godot key, creating the section when missing; value_type is auto|raw|string|bool|int|float|string_array|vector2i. manage_autoloads {action: list|add|remove, name?, script_path?, enabled?} edits autoload singletons. manage_input_map {action: list|add|remove, action_name?, key?, keycode?, deadzone?} edits input actions using Godot 4 physical_keycode. manage_export_presets {action: list|add|remove, name?, platform?, runnable?} edits export_presets.cfg. export {preset_name, output_path, debug?, godot_path?} runs the headless export.',
       required: ['operation'],
       properties: {
         operation: { type: 'string', enum: PROJECT_OPS, description: 'Branch to run' },
@@ -120,13 +156,40 @@ export function createProjectTools(defineTool, rt) {
 
   // ── create_project ───────────────────────────────────────────────────────
   async function createProject(args, p, exec) {
-    const projectPath = String(args.project_path || '')
     const projectName = String(p.project_name || '').trim()
-    if (!projectPath || !projectName) return { error: 'project_path and project_name are required' }
+    if (!projectName) return { error: 'project_name is required' }
+    const basePath = args.project_path ? String(args.project_path) : await rt.getWorkspaceRoot(exec)
+    if (!basePath) return { error: 'project_path is required (workspace root unavailable)' }
     await rt.getWorkspaceRoot(exec) // prime sessionWorkspace for the fs sandbox policy
-    await rt.ensureDir(projectPath)
-    const existing = await rt.readProjectFile(projectPath, 'project.godot')
-    if (existing !== null) return { error: 'project.godot already exists at ' + projectPath }
+
+    // 默认不在 workspace 根目录铺开：未显式给 project_path 时，按项目名建
+    // 子目录（Neon Shaker -> <workspace>/neon_shaker）；directory 可显式指定
+    // 相对子目录；显式给 project_path 时保持旧行为，直接写在该目录下。
+    let targetPath = basePath
+    let targetSource = 'project_path'
+    let targetSubdir = ''
+    const directory = p.directory === undefined || p.directory === null ? '' : String(p.directory).trim()
+    if (directory) {
+      const sub = normalizeSubdirectory(directory)
+      if (sub === null) return { error: 'directory must be a relative folder path without "..", a drive letter, or reserved characters: "' + directory + '"' }
+      targetPath = joinPath(basePath, sub)
+      targetSubdir = sub
+      targetSource = 'directory'
+    } else if (!args.project_path) {
+      const slug = slugForProject(projectName)
+      targetPath = joinPath(basePath, slug)
+      targetSubdir = slug
+      targetSource = 'project_name'
+    }
+    await rt.ensureDir(targetPath)
+    const existing = await rt.readProjectFile(targetPath, 'project.godot')
+    if (existing !== null) {
+      return {
+        error: 'project.godot already exists at ' + targetPath,
+        project_path: targetPath,
+        hint: 'Pass directory (relative to the workspace) or project_path to choose another folder.',
+      }
+    }
     const isDotnet = p.dotnet === true
 
     // config/features 必须是一个**合法的非空**值：Godot 解析到空值会放弃整个
@@ -137,7 +200,7 @@ export function createProjectTools(defineTool, rt) {
     try {
       const gp = await rt.resolveGodotPath()
       if (gp && typeof rt.getEngineVersion === 'function') {
-        engineVersion = await rt.getEngineVersion(gp, projectPath, exec.signal)
+        engineVersion = await rt.getEngineVersion(gp, targetPath, exec.signal)
       }
     } catch (e) {}
     const features = normalizeFeatures(p.features, { version: engineVersion, dotnet: isDotnet })
@@ -160,23 +223,28 @@ export function createProjectTools(defineTool, rt) {
     }
 
     try {
-      await rt.writeProjectFile(projectPath, 'project.godot', content)
+      await rt.writeProjectFile(targetPath, 'project.godot', content)
       if (isDotnet) {
         const csproj = '<Project Sdk="Godot.NET.Sdk/4.4.0">\n  <PropertyGroup>\n    <TargetFramework>net8.0</TargetFramework>\n    <EnableDynamicLoading>true</EnableDynamicLoading>\n    <Nullable>enable</Nullable>\n    <RootNamespace>' + asm + '</RootNamespace>\n  </PropertyGroup>\n</Project>\n'
-        await rt.writeProjectFile(projectPath, asm + '.csproj', csproj)
+        await rt.writeProjectFile(targetPath, asm + '.csproj', csproj)
       }
     } catch (e) {
       return { error: 'write failed: ' + String((e && e.message) || e) }
     }
-    return {
+    const result = {
       success: true,
-      project_path: projectPath,
+      project_path: targetPath,
       project_name: projectName,
       dotnet: isDotnet,
       engine_version: engineVersion,
       features: features.value,
-      ...(features.notes.length > 0 ? { notes: features.notes } : {}),
     }
+    if (targetSubdir) result.directory = targetSubdir
+    if (targetSource === 'project_name') {
+      result.note = 'project_path was omitted, so the project was created in a new subfolder named after project_name. Pass project_path to target a specific folder, or directory to pick another subfolder.'
+    }
+    if (features.notes.length > 0) result.notes = features.notes
+    return result
   }
 
   // ── create_script ────────────────────────────────────────────────────────

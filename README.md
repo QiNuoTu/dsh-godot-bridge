@@ -2,7 +2,7 @@
 
 # dsh-godot-bridge
 
-[![version](https://img.shields.io/badge/version-0.2.0-58a6ff?style=flat-square)](https://github.com/QiNuoTu/dsh-godot-bridge/releases)
+[![version](https://img.shields.io/badge/version-0.2.1-58a6ff?style=flat-square)](https://github.com/QiNuoTu/dsh-godot-bridge/releases)
 [![DSH](https://img.shields.io/badge/DSH-0.3.0%20~%200.4.0-1f6feb?style=flat-square)](https://github.com/deepseek-ai/deepseek-harness)
 [![Godot](https://img.shields.io/badge/Godot-4.8-478cbf?style=flat-square&logo=godotengine&logoColor=white)](https://godotengine.org)
 [![license](https://img.shields.io/badge/license-MIT-3fb950?style=flat-square)](LICENSE)
@@ -73,7 +73,7 @@ dsh plugin --profile web add github:QiNuoTu/dsh-godot-bridge
 
 `godot_project_op` 的参数按分支校验：拼错或多余的键会被拒绝并列出该分支的合法键，不会静默失效。
 
-`godot_command` 携带约 100 条游戏内命令（场景树、属性、输入、动画、物理、UI、音频、网络）。每条命令的参数键与合法 action 由服务端源码提取：运行 `npm run docs:params`，输出 `.agents/skills/godot-command-api/references/parameters.md`（该文件是生成物，不随仓库提交）。
+`godot_command` 携带约 100 条游戏内命令（场景树、属性、输入、动画、物理、UI、音频、网络）。它支持 **`commands=[{command, params}, ...]` 批量调用**：一次工具调用、一次往返顺序执行多条命令，返回 `{success, count, results: [{command, ...response}]}`。每条命令的参数键与合法 action 由服务端源码提取：运行 `npm run docs:params`，输出 `.agents/skills/godot-command-api/references/parameters.md` 与 `plugin/command-spec.json`。
 
 `godot_command_spec` 用来按需查这些键：不带参数列命令，带 `command` 给出该命令的 action 与顶层键，再加 `action` 给出该分支的键。每次只返回当前这一条切片，不会把整表读进上下文。它读的索引同时生成到 `plugin/command-spec.json`，随包发布。
 
@@ -124,7 +124,7 @@ dsh plugin --profile web add github:QiNuoTu/dsh-godot-bridge
 
 ### 覆盖范围
 
-命令总量 108 条（54 条带 action 分支 + 54 条直连），按域验证：
+命令总量 109 条可调用命令（54 条带 action 分支 + 55 条直连；服务端索引共 110 条，另含内部 `get_instance_info`），按域验证：
 
 **2D**：场景树 / UI / 性能查询、键盘与鼠标注入、触屏、属性读写、方法调用、`eval`、场景实例化与切换、物理帧步进、信号、组与类搜索。
 
@@ -167,7 +167,22 @@ dsh plugin --profile web add github:QiNuoTu/dsh-godot-bridge
 | 回执字段命名不统一：`exit_code` 与 `exitCode` 混着来，按另一个读拿到 `undefined` | 结果出口统一 snake_case；内部 `exitCode` / `debuggerTrace` 由 `FIELD_ALIASES` 兜住，不会再漏到回执里 |
 | `run_code` 报 `code run failed (invalid-output): program completion must be lossless JSON` | 结果出口加一道 lossless 规范化：`undefined` / `NaN` / `Infinity` / `-0` / `Map` / `Set` / `Date` / 类实例 / 循环引用全部转成合法 JSON；**真的改过**就回一个 `json_formatted`，说明改了什么、下次该怎么写（干净的结果不加字段，不制造每轮噪音） |
 
-验证方式：本机 Godot **4.8.stable** 实跑。空 `config/features=` 的工程、新生成的工程、Variant 推断、语法错误、目标文件不存在五种输入各跑一遍，解析结果与引擎原始输出逐条对上；测试套件从 90 条增到 117 条（新增 `project-create` / `json-lossless` / `validate-report` 三组，fixture 全部取自真实引擎输出）。0.2.0 迁移又加 2 条激活层用例，现共 **119 条**。
+验证方式：本机 Godot **4.8.stable** 实跑。空 `config/features=` 的工程、新生成的工程、Variant 推断、语法错误、目标文件不存在五种输入各跑一遍，解析结果与引擎原始输出逐条对上；测试套件从 90 条增到 117 条（新增 `project-create` / `json-lossless` / `validate-report` 三组，fixture 全部取自真实引擎输出）。0.2.0 迁移又加 2 条激活层用例；0.2.1 新增 `batch` 组与 create_project 子目录/安全校验用例，现共 **138 条**。
+
+### 第三轮：真实项目反馈的八个坑（0.2.1）
+
+| 问题 | 修复 |
+|---|---|
+| 每条命令一个工具调用太重 | `godot_command` 支持 `commands=[{command, params}, ...]`，服务端新增 `batch`：一次调用、一次往返顺序执行，`results` 逐条对应；单条出错不影响后续条目（协议升到 6） |
+| 返回里有 `undefined` 就报 `invalid-output` | 技能与常驻提示把 lossless JSON 规则前置，并直接给出两种写法：可选字段用 `?? null`（`{ value: maybe ?? null }`）或 `JSON.parse(JSON.stringify(x))`；工具出口仍会自动规范化并回报 `json_formatted` |
+| eval 字典键忘了引号只报 `Identifier need not declared` | 技能、`@note` 与编译失败清单都写明 `{"need": ...}`；插件识别报错里的标识符并回报 `eval_fix`：`Dictionary keys must be quoted...` |
+| eval 被包进 `func _run():` 的暗坑 | 编译失败清单列出 `:=` 对 Variant 报错（改 `var x: Variant = ...` 或普通 `=`）、`if/for/while` 块作用域、`$Path`/`self` 是脱离场景的游离 Node（用 `get_tree().root.get_node("/root/...")`）；识别到 Variant 推断失败同样给 `eval_fix` |
+| 不能用 shell 启动 Godot（signal 11） | 技能把启动通道放在第一节并强调「永远只用 `godot_*` 工具」；`sandbox-crash` 诊断直接说明是启动通道问题，不是项目 bug |
+| `create_project` 把项目直接建在 workspace 根目录 | 省略 `project_path` 时默认在 workspace 下按项目名建子目录（`Neon Shaker` → `neon_shaker/`），返回最终 `project_path`；新增 `directory` 可显式指定相对子目录（拒绝 `..`、盘符与绝对路径）；显式 `project_path` 保持旧行为，直接写在该目录 |
+| 输入注入盲区：ESC 到不了部分 UI、3D 控件坐标不稳 | `key_press` 新增 `route: "viewport"`（改走 `Viewport.push_input`），未知键回执列出 `available_keys`；`click` 新增 `node_path`（Control 自动点屏幕中心，Node3D 用当前相机 `unproject_position`）与 `world_position: {x,y,z}`，回执带 `resolved_from` |
+| 报错像猜谜，指向 4.8 里不存在的字段名 | 未知参数键回执带 `accepted_keys`；`spawn_node` 校验属性并返回 `available_properties`；`set_shader_param` 未知 uniform 返回 `available_parameters`；无头 `modify_node` / `create_resource` / `manage_resource` 遇到未知属性直接失败并打印 `Available properties: ...` |
+
+验证：**138 条测试通过**（新增 `batch` 组与 create_project 子目录用例）；实机 Godot 4.8.stable（Steam 构建）headless 项目验证了 `batch` 顺序执行与嵌套拒绝、`click` 的 Control / Node3D / `world_position` 坐标反算、`key_press` 两条路由、未知键回执 `accepted_keys`、`spawn_node` 属性列表、eval 编译失败提示，以及 `modify_node` 未知属性打印真实属性表。
 
 ### 未覆盖
 
@@ -207,7 +222,7 @@ dsh plugin --profile web add github:QiNuoTu/dsh-godot-bridge
 
 ```bash
 npm run check     # 插件契约检查
-npm test          # 回归测试（参数封装 + await_signal + 激活门禁 + JSON/校验/工程生成，共 119 条）
+npm test          # 回归测试（参数封装 + await_signal + 激活门禁 + 批量命令 + JSON/校验/工程生成，共 138 条）
 npm run docs:params   # 从服务端源码重新生成命令/动作索引
 
 # 需要本机 Godot 的实机回归（信号参数传递；本项目在 4.8 上验证）

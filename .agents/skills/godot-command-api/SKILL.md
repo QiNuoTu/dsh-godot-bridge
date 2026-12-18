@@ -12,9 +12,23 @@ whenToUse: 调用 godot_command 前后；遇到命令无响应、参数被忽略
 
 ## 用法
 
-1. 先查 `references/parameters.md` 找到命令，确认**服务端实际读取的键名**。
+1. 先查 `references/parameters.md` 找到命令，确认**服务端实际读取的键名**（或调 `godot_command_spec`，支持 `commands=[...]` 一次查多条）。
 2. 按「参数类型约定」组装值，不要凭直觉传字符串。
 3. 发出后用返回值判断：`{"error": ...}` 是明确失败；`{"success": true, "result": null}` 要当作可疑。
+4. 成组动作（`eval` → `key_press` → `wait` → `click`）用 `godot_command({commands: [{command, params}, ...]})` 一次发完：顺序执行、一次往返，返回 `{success, count, results: [{command, ...response}]}`。单个条目出错不会中断后续条目，逐条看 `results[i].error`。
+
+拼错参数键时回执会给 `warnings` 和该命令实际接受的 `accepted_keys`；节点属性写错时给 `available_properties`，shader uniform 写错给 `available_parameters`，按键名写错给 `available_keys`——直接看列表，不要靠猜或靠 `_cmd_*` 源码。
+
+## eval 的写法边界
+
+`eval` 把片段包进 `func _run():`，运行在一个游离的 Node 里：
+
+- 取返回值必须写 `return expr`；裸表达式只得到 `null`。
+- 字典字面量的键必须加引号：`return {"need": GameState.get_need()}`；写 `{need: ...}` 会报 `Identifier "need" not declared`。
+- 不要对 Variant 用 `:=`（`dict.get("k")`、`array[i]`）：写 `var x: Variant = ...` 或普通 `var x = ...`。
+- `if` / `for` / `while` 里声明的变量是块作用域，块外不可见；需要后续使用时在块外先声明。
+- `$NodePath` 与 `self` 指向的是游离 Node，不是你的场景；用 `get_tree().root.get_node("/root/...")` 或 `get_tree().current_scene.get_node(...)`。
+- 运行时错误不会抛进 eval：返回值是 `null`，真正的 backtrace 只在 `godot_get_debug_output` 里。编译失败时回执带 `parse_error`（Godot 原话）、`error_line_in_your_code`，命中常见坑时还有 `eval_fix`。
 
 ## 三条硬规则
 
@@ -77,8 +91,14 @@ poll 永远 pending。回归脚本 `scripts/test/signal_arity.gd` 覆盖了这�
 会静默得到 `null`（现在 null 会带一条 `note` 提示）。正确写法：
 
 ```gdscript
-get_tree().current_scene.get_node("Player").name
+get_tree().root.get_node("/root/Main/Player").name
 ```
+
+**输入注入的盲区。**
+
+- `key_press` 的 `key` 是**一帧敲击**，按下后下一帧自动松开；要按住走位用 `action` + `pressed`。
+- 某些 UI / `_unhandled_input` 收不到 `Input.parse_input_event` 注入的键（例如 ESC）：加 `route: "viewport"` 改走 `Viewport.push_input`，或直接发对应 action（如 `{action: "ui_cancel", pressed: true}`）；再不行用 eval 直接调处理函数兜底。
+- 3D 控件/物体的屏幕坐标随相机与窗口变化，不要硬猜 x/y：`click` 传 `node_path`（Control 点屏幕中心；Node3D 自动用当前 Camera3D 的 `unproject_position`）或 `world_position: {x,y,z}`，回执里的 `resolved_from` 会说明坐标怎么算出来的。
 
 **`manage_group` 有两个查询动词，别混用。**
 `get_groups` 要 `node_path`（查单个节点属于哪些组）；

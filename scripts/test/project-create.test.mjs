@@ -24,14 +24,15 @@ import { createProjectTools } from '../../plugin/tools/project.mjs'
 
 function makeTool(overrides = {}) {
   const writes = []
+  const ensured = []
   const rt = {
-    async getWorkspaceRoot() { return '/proj' },
+    async getWorkspaceRoot() { return overrides.workspaceRoot === undefined ? '/proj' : overrides.workspaceRoot },
     async readProjectFile() { return null },
     async writeProjectFile(projectPath, name, content) {
       writes.push({ projectPath, name, content })
       return true
     },
-    async ensureDir() {},
+    async ensureDir(dir) { ensured.push(dir) },
     async resolveGodotPath() { return overrides.godotPath === undefined ? 'godot' : overrides.godotPath },
     async getEngineVersion() { return overrides.engineVersion === undefined ? '4.8' : overrides.engineVersion },
     async runGodotHeadless() { return { out: '', err: '', exitCode: 0 } },
@@ -39,7 +40,7 @@ function makeTool(overrides = {}) {
   }
   const defineTool = (opt) => opt
   const [tool] = createProjectTools(defineTool, rt)
-  return { tool, writes }
+  return { tool, writes, ensured }
 }
 
 test('features 缺省 → 用真实引擎版本，而不是硬编码 4.7', () => {
@@ -135,4 +136,60 @@ test('project_name 里的引号不会破坏文件', async () => {
   assert.equal(res.success, true)
   assert.match(writes[0].content, /config\/name="My \\"Quoted\\" Game"/)
   assert.deepEqual(findProjectFileDefects(writes[0].content), [])
+})
+
+test('未传 project_path 时默认在 workspace 下按项目名建子目录', async () => {
+  const { tool, writes, ensured } = makeTool()
+  const res = await tool.execute({
+    operation: 'create_project',
+    params: { project_name: 'Neon Shaker' },
+  }, { signal: undefined })
+
+  assert.equal(res.success, true)
+  assert.equal(res.project_path, '/proj/neon_shaker')
+  assert.equal(res.directory, 'neon_shaker')
+  assert.match(res.note, /subfolder/)
+  assert.equal(writes[0].projectPath, '/proj/neon_shaker')
+  assert.deepEqual(ensured, ['/proj/neon_shaker'])
+  assert.match(writes[0].content, /config\/name="Neon Shaker"/)
+})
+
+test('Windows 风格 workspace 保持反斜杠并支持 directory 嵌套子目录', async () => {
+  const { tool, writes } = makeTool({ workspaceRoot: 'E:\\dsh\\项目' })
+  const res = await tool.execute({
+    operation: 'create_project',
+    params: { project_name: 'Neon Shaker', directory: 'games/neon_shaker' },
+  }, { signal: undefined })
+
+  assert.equal(res.success, true)
+  assert.equal(res.project_path, 'E:\\dsh\\项目\\games\\neon_shaker')
+  assert.equal(res.directory, 'games/neon_shaker')
+  assert.equal(writes[0].projectPath, 'E:\\dsh\\项目\\games\\neon_shaker')
+  assert.equal(res.note, undefined, '显式 directory 时不带自动子目录说明')
+})
+
+test('directory 拒绝 .. / 绝对路径 / 盘符，绝不写到 workspace 外', async () => {
+  for (const bad of ['../escape', 'C:/Windows/System32', '/abs/path', 'a/../../b', 'bad:name']) {
+    const { tool, writes } = makeTool()
+    const res = await tool.execute({
+      operation: 'create_project',
+      params: { project_name: 'Demo', directory: bad },
+    }, { signal: undefined })
+    assert.match(String(res.error), /directory must be a relative folder path/, '应拒绝: ' + bad)
+    assert.equal(writes.length, 0, '拒绝时不能落盘: ' + bad)
+  }
+})
+
+test('显式 project_path 仍直接写在该目录（不额外套子目录）', async () => {
+  const { tool, writes } = makeTool()
+  const res = await tool.execute({
+    operation: 'create_project',
+    project_path: 'E:\\work\\mygame',
+    params: { project_name: 'My Game' },
+  }, { signal: undefined })
+
+  assert.equal(res.success, true)
+  assert.equal(res.project_path, 'E:\\work\\mygame')
+  assert.equal(res.directory, undefined)
+  assert.equal(writes[0].projectPath, 'E:\\work\\mygame')
 })

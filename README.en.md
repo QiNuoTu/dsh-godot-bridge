@@ -2,7 +2,7 @@
 
 # dsh-godot-bridge
 
-[![version](https://img.shields.io/badge/version-0.2.0-58a6ff?style=flat-square)](https://github.com/QiNuoTu/dsh-godot-bridge/releases)
+[![version](https://img.shields.io/badge/version-0.2.1-58a6ff?style=flat-square)](https://github.com/QiNuoTu/dsh-godot-bridge/releases)
 [![DSH](https://img.shields.io/badge/DSH-0.3.0%20~%200.4.0-1f6feb?style=flat-square)](https://github.com/deepseek-ai/deepseek-harness)
 [![Godot](https://img.shields.io/badge/Godot-4.8-478cbf?style=flat-square&logo=godotengine&logoColor=white)](https://godotengine.org)
 [![license](https://img.shields.io/badge/license-MIT-3fb950?style=flat-square)](LICENSE)
@@ -74,7 +74,7 @@ Restart DSH, then set the engine path once — Plugins → dsh-godot-bridge → 
 
 `godot_project_op` validates parameters per branch: a misspelled or extra key is rejected with that branch's accepted keys instead of silently doing nothing.
 
-`godot_command` carries ~100 in-game commands (scene tree, properties, input, animation, physics, UI, audio, networking). Each command's parameter keys and valid actions are extracted from the server source: run `npm run docs:params`, which writes `.agents/skills/godot-command-api/references/parameters.md` (a build artifact, not committed).
+`godot_command` carries ~100 in-game commands (scene tree, properties, input, animation, physics, UI, audio, networking) and accepts **`commands=[{command, params}, ...]`** to run several commands in ONE call and ONE round trip, returning `{success, count, results: [{command, ...response}]}` in order. Each command's parameter keys and valid actions are extracted from the server source: run `npm run docs:params`, which writes `.agents/skills/godot-command-api/references/parameters.md` and `plugin/command-spec.json`.
 
 `godot_command_spec` looks those keys up on demand: no arguments lists the commands, `command` gives that command's actions and top-level keys, and adding `action` narrows it to that branch. Every call returns only the current slice, never the whole table. The index it reads is also generated to `plugin/command-spec.json` and ships with the package.
 
@@ -125,7 +125,7 @@ After 100 consecutive commands, object count (1528), node count (10) and orphan 
 
 ### Coverage
 
-108 commands in total (54 with action branches, 54 direct), verified by domain:
+109 callable commands in total (54 with action branches, 55 direct; the server index has 110 including the internal `get_instance_info`), verified by domain:
 
 **2D**: scene tree / UI / performance queries, keyboard and mouse injection, touch, property reads and writes, method calls, `eval`, scene instantiation and switching, physics frame stepping, signals, group and class search.
 
@@ -168,7 +168,22 @@ Four issues found on a real project. The first two are one causal chain:
 | Result field names drifted: `exit_code` vs `exitCode`, so reading the other one returns `undefined` | Every result leaves through one snake_case normalizer; internal `exitCode` / `debuggerTrace` are caught by `FIELD_ALIASES` and can no longer leak |
 | `run_code` failing with `code run failed (invalid-output): program completion must be lossless JSON` | Results are now normalized to lossless JSON (`undefined`, `NaN`, `Infinity`, `-0`, `Map`, `Set`, `Date`, class instances, cycles), and when anything was changed the result carries `json_formatted` explaining what was fixed and what to return next time. Clean results get no extra field |
 
-Verified against a real Godot **4.8.stable**: an empty `config/features=`, a freshly generated project, Variant inference, a syntax error and a missing target — five inputs, each compared line by line with the raw engine output. The suite grew from 90 to 117 tests (`project-create`, `json-lossless`, `validate-report`; fixtures taken from real engine output). The 0.2.0 migration added 2 more activation cases, for **119 tests** today.
+Verified against a real Godot **4.8.stable**: an empty `config/features=`, a freshly generated project, Variant inference, a syntax error and a missing target — five inputs, each compared line by line with the raw engine output. The suite grew from 90 to 117 tests (`project-create`, `json-lossless`, `validate-report`; fixtures taken from real engine output). The 0.2.0 migration added 2 more activation cases; 0.2.1 adds the `batch` group and create_project subfolder/safety cases, for **138 tests** today.
+
+### Round three: eight rough edges reported from a real project (0.2.1)
+
+| Problem | Fix |
+|---|---|
+| One tool call per command felt heavy | `godot_command` accepts `commands=[{command, params}, ...]`; the server adds a `batch` command that runs them in order in ONE call and ONE round trip, returning `results` positionally. A failing item does not stop the rest (protocol bumped to 6) |
+| A returned `undefined` triggers `invalid-output` | The skill and resident prompt put the lossless-JSON rule up front and give the two direct fixes: guard optional fields with `?? null` (`{ value: maybe ?? null }`) or return `JSON.parse(JSON.stringify(x))`; tool output is still normalized automatically with `json_formatted` |
+| An unquoted eval dict key only said `Identifier need not declared` | The skill, `@note` and compile-failure checklist now say `{"need": ...}`; the plugin recognizes the identifier in Godot\'s parse error and adds `eval_fix`: `Dictionary keys must be quoted...` |
+| Eval wrapper `func _run():` pitfalls | The checklist names `:=` on a Variant (use `var x: Variant = ...` or plain `=`), block-scoped if/for/while variables, and `$Path`/`self` pointing at a detached Node (use `get_tree().root.get_node("/root/...")`); Variant-inference failures also get `eval_fix` |
+| Never launch Godot via shell (signal 11) | Launch channel is the first section of the skill, stating Godot must start through `godot_*` tools; `sandbox-crash` diagnosis says the channel, not the project, is the cause |
+| `create_project` put the project at the workspace root | When `project_path` is omitted it now creates a subfolder named after `project_name` (`Neon Shaker` → `neon_shaker/`) and returns the final `project_path`; a new `directory` picks another relative subfolder (`..`, drive letters and absolute paths are rejected); an explicit `project_path` keeps the old exact-folder behavior |
+| Input injection blind spots: ESC missing some UI, unstable 3D coords | `key_press` adds `route: "viewport"` (Viewport.push_input) and unknown-key errors list `available_keys`; `click` adds `node_path` (Control centre, or Node3D unprojected through the active camera) and `world_position: {x,y,z}`, with `resolved_from` in the response |
+| Cryptic errors naming fields that do not exist in 4.8 | Unknown parameter keys return `accepted_keys`; `spawn_node` validates properties and returns `available_properties`; `set_shader_param` returns `available_parameters` for unknown uniforms; headless `modify_node` / `create_resource` / `manage_resource` fail on unknown properties and print `Available properties: ...` |
+
+Verified: **138 tests pass** (new `batch` group plus create_project subfolder/safety cases); on a live Godot 4.8.stable (Steam build) headless project we checked ordered `batch` execution and nested-batch rejection, `click` coordinate resolution for Control / Node3D / `world_position`, both `key_press` routes, unknown-key `accepted_keys`, `spawn_node` property lists, eval compile hints, and `modify_node` printing the real property list for an unknown property.
 
 ### Not covered
 
@@ -208,7 +223,7 @@ Only one user-visible change: **0.2.0 requires DSH ≥ 0.3.0**. Tool names, para
 
 ```bash
 npm run check     # plugin contract
-npm test          # regression tests (parameter wrapper, await_signal, activation gate, JSON/validation/project generation — 119 tests)
+npm test          # regression tests (parameter wrapper, await_signal, activation gate, batch, JSON/validation/project generation — 138 tests)
 npm run docs:params   # regenerate the command/action index from the server source
 
 # on-machine regression that needs a Godot binary (signal argument passing; this project verifies on 4.8)

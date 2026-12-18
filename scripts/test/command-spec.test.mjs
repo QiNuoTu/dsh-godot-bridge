@@ -95,6 +95,7 @@ test('切片与全表是同一份事实', () => {
 test('关键命令的语义约定进了索引', () => {
   const expected = {
     key_press: /one frame/,
+    click: /node_path/,
     eval: /_run\(\)/,
     screenshot: /save_path/,
     environment: /action is required/,

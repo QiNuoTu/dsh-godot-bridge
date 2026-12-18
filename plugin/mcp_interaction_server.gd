@@ -14,6 +14,12 @@ var _current_id: Variant = null
 # 只警告不阻断：白名单来自源码提取，可能不全，但"以为设了其实没设"的排查
 # 成本远高于一条提示。
 var _unknown_keys: Array = []
+# 当前正在执行的命令名（_send_response 用它补 accepted_keys），以及批处理状态：
+# batch 执行子命令时 _batch_depth > 0，子命令的 _send_response 只把回执收进
+# _batch_results，不动 _busy、不写 socket，最后由 batch 一次性回包。
+var _current_command: String = ""
+var _batch_depth: int = 0
+var _batch_results: Array = []
 const DEFAULT_PORT: int = 9090
 var _port: int = DEFAULT_PORT
 var _token: String = ""
@@ -168,9 +174,14 @@ func _handle_command(json_str: String) -> void:
 	var command: String = data.get("command", "")
 	var params: Dictionary = data.get("params", {})
 
-	# 参数键校验：只对该命令在索引里有声明（PARAM_SETS）时生效，未声明的键
-	# 在回执里以 warnings 呈现。拼错的键本来会被 params.has() 静默跳过，
-	# 调用方看到 success 就以为设上了。
+	# 未知参数键在派发前计算；_send_response 时附进回执并带上该命令接受的键列表。
+	_current_command = command
+	_collect_unknown_keys(command, params)
+	await _dispatch_command(command, params)
+
+
+## 收集本条命令里索引未声明的参数键（只对该命令在 PARAM_SETS 里有声明的生效）。
+func _collect_unknown_keys(command: String, params: Dictionary) -> void:
 	_unknown_keys = []
 	if PARAM_SETS.has(command):
 		var allowed: Array = PARAM_SETS[command]
@@ -179,8 +190,14 @@ func _handle_command(json_str: String) -> void:
 			if not allowed.has(key):
 				_unknown_keys.append(key)
 
+
+## 按 command 分派。独立成函数是为了让 batch 能顺序 await 子命令——
+## 子命令的 _send_response 在批处理模式下只把回执收进数组，不写 socket。
+func _dispatch_command(command: String, params: Dictionary) -> void:
 	match command:
 		# Async commands (use await)
+		"batch":
+			await _cmd_batch(params)
 		"screenshot":
 			await _cmd_screenshot(params)
 		"click":
@@ -413,16 +430,29 @@ func _handle_command(json_str: String) -> void:
 
 # Send response and clear busy flag
 func _send_response(data: Dictionary) -> void:
+	# 批处理子命令：只收进数组，交回给 _cmd_batch 统一回包。
+	if _batch_depth > 0:
+		_finalize_response(data, _current_command)
+		_batch_results.append(data)
+		return
 	_busy = false
 	_busy_since = 0.0
-	# 未声明的参数键：附在回执里，让调用方知道这些键没生效。
-	if not _unknown_keys.is_empty() and not data.has("warnings"):
-		data["warnings"] = ["unknown parameter key(s): %s" % ", ".join(PackedStringArray(_unknown_keys))]
-	_unknown_keys = []
+	_finalize_response(data, _current_command)
 	if _current_id != null and not data.has("id"):
 		data["id"] = _current_id
 	_current_id = null
+	_current_command = ""
 	_send_response_raw(data)
+
+
+## 未声明的参数键：附在回执里，并直接带上该命令实际接受的键名列表。
+## 报错不该让调用方去猜字段名，也不用回头翻索引。
+func _finalize_response(data: Dictionary, command: String) -> void:
+	if not _unknown_keys.is_empty() and not data.has("warnings"):
+		data["warnings"] = ["unknown parameter key(s): %s" % ", ".join(PackedStringArray(_unknown_keys))]
+		if PARAM_SETS.has(command):
+			data["accepted_keys"] = PARAM_SETS[command]
+	_unknown_keys = []
 
 
 # Send response without clearing busy flag (used when rejecting during busy state)
@@ -511,13 +541,14 @@ const PARAM_SETS: Dictionary = {
 	"audio_spatial": ["action", "max_db", "max_distance", "node_path", "unit_size"],
 	"await_signal": ["node_path", "signal_name", "timeout"],
 	"await_signal_poll": ["token"],
+	"batch": ["commands"],
 	"bone_pose": ["action", "node_path", "position", "rotation", "scale"],
 	"call_method": ["args", "method", "node_path"],
 	"camera_attributes": ["action", "auto_exposure", "dof_blur_amount", "dof_blur_far", "dof_blur_near"],
 	"canvas": ["action", "color", "layer", "name", "node_path", "offset", "parent_path", "visible"],
 	"canvas_draw": ["action", "color", "parent_path"],
 	"change_scene": ["scene_path"],
-	"click": ["button", "x", "y"],
+	"click": ["button", "node_path", "world_position", "x", "y"],
 	"connect_signal": ["method", "node_path", "signal_name", "target_path"],
 	"create_animation": ["animation_name", "length", "library", "loop_mode", "node_path", "tracks"],
 	"create_joint": ["damping", "initial_offset", "joint_type", "length", "node_a_path", "node_b_path", "parent_path", "rest_length", "softness", "stiffness"],
@@ -540,7 +571,7 @@ const PARAM_SETS: Dictionary = {
 	"input_state": ["action", "mouse_mode", "x", "y"],
 	"instantiate_scene": ["parent_path", "scene_path"],
 	"key_hold": ["action", "key"],
-	"key_press": ["action", "key", "pressed"],
+	"key_press": ["action", "key", "pressed", "route"],
 	"key_release": ["action", "key"],
 	"light_2d": ["action", "color", "energy", "name", "parent_path", "points", "range"],
 	"light_3d": ["action", "color", "energy", "light_type", "name", "node_path", "parent_path", "range", "shadows", "spot_angle"],
@@ -617,6 +648,70 @@ func _unknown_action(command: String, action: String) -> void:
 	_send_response(payload)
 
 
+# --- Batch ---
+## @note Runs each {command, params} item in order inside one request and returns {success, count, results}; each result is that command's normal response plus its command name. Nested batch is rejected. Prefer commands=[...] on the godot_command tool, which calls this for you.
+func _cmd_batch(params: Dictionary) -> void:
+	var items: Variant = params.get("commands", null)
+	if not items is Array:
+		_send_response({"error": "commands is required: an array of {command, params} items", "accepted_keys": ["commands"]})
+		return
+	var list: Array = items
+	if list.is_empty():
+		_send_response({"error": "commands is empty: pass at least one {command, params} item"})
+		return
+	# 顶层 batch 自己的未知键不能被子命令的收集过程冲掉。
+	var outer_unknown: Array = _unknown_keys.duplicate()
+	var results: Array = []
+	for i in list.size():
+		var item: Variant = list[i]
+		if not item is Dictionary:
+			results.append({"command": "", "error": "batch item %d must be an object {command, params}" % i})
+			continue
+		var item_dict: Dictionary = item
+		var extra_keys: Array = []
+		for raw_key in item_dict.keys():
+			var k: String = str(raw_key)
+			if k != "command" and k != "params":
+				extra_keys.append(k)
+		var subcommand: String = str(item_dict.get("command", ""))
+		if not extra_keys.is_empty():
+			results.append({
+				"command": subcommand,
+				"error": "unknown key(s) in batch item %d: %s; accepted keys: command, params" % [i, ", ".join(PackedStringArray(extra_keys))],
+				"accepted_keys": ["command", "params"],
+			})
+			continue
+		var subparams: Variant = item_dict.get("params", {})
+		if subcommand.is_empty() or not subparams is Dictionary:
+			results.append({"command": subcommand, "error": "batch item %d needs a non-empty command string and an object params" % i})
+			continue
+		if subcommand == "batch":
+			results.append({"command": "batch", "error": "nested batch is not allowed"})
+			continue
+		var sub_dict: Dictionary = subparams
+		_current_command = subcommand
+		_collect_unknown_keys(subcommand, sub_dict)
+		_batch_results = []
+		_batch_depth += 1
+		await _dispatch_command(subcommand, sub_dict)
+		_batch_depth -= 1
+		var collected: Array = _batch_results
+		_batch_results = []
+		_current_command = "batch"
+		_unknown_keys = []
+		if collected.is_empty():
+			results.append({"command": subcommand, "error": "command produced no response"})
+		else:
+			var raw: Dictionary = collected[0]
+			var entry: Dictionary = {"command": subcommand}
+			for raw_key in raw.keys():
+				entry[raw_key] = raw[raw_key]
+			results.append(entry)
+	_current_command = "batch"
+	_unknown_keys = outer_unknown
+	_send_response({"success": true, "count": results.size(), "results": results})
+
+
 # --- Screenshot ---
 ## @note Pass save_path to have the game write the PNG and return its path; without it the PNG comes back as base64 in data.
 func _cmd_screenshot(params: Dictionary) -> void:
@@ -659,10 +754,65 @@ func _cmd_screenshot(params: Dictionary) -> void:
 
 
 # --- Click ---
+## @note x/y are viewport pixels. Omit both to pass node_path (a Control clicks its on-screen centre; a Node3D clicks its unprojected global_position) or world_position {x,y,z}; 3D screen coordinates drift with camera/window size, so prefer these over guessing.
 func _cmd_click(params: Dictionary) -> void:
 	var x: float = float(params.get("x", 0))
 	var y: float = float(params.get("y", 0))
 	var button: int = int(params.get("button", MOUSE_BUTTON_LEFT))
+	var resolved_from: String = ""
+	if not params.has("x") and not params.has("y"):
+		var world_raw: Variant = params.get("world_position", null)
+		var node_path: String = str(params.get("node_path", ""))
+		if world_raw != null:
+			var cam: Camera3D = get_viewport().get_camera_3d()
+			if cam == null:
+				_send_response({"error": "world_position needs an active Camera3D", "hint": "Use x/y pixels, or make sure a Camera3D is current (get_camera / set_camera)."})
+				return
+			var wp: Variant = _json_to_variant(world_raw, "Vector3")
+			if not wp is Vector3:
+				_send_response({"error": "world_position must be {x, y, z}", "hint": "Pass a Vector3 object: {\"x\": 0, \"y\": 0, \"z\": 0}"})
+				return
+			var wp3: Vector3 = wp as Vector3
+			if cam.is_position_behind(wp3):
+				_send_response({"error": "world_position is behind the active Camera3D"})
+				return
+			var wp_screen: Vector2 = cam.unproject_position(wp3)
+			x = wp_screen.x
+			y = wp_screen.y
+			resolved_from = "world_position"
+		elif not node_path.is_empty():
+			var node: Node = get_tree().root.get_node_or_null(node_path)
+			if node == null:
+				_send_response({"error": "Node not found: %s" % node_path})
+				return
+			if node is Control:
+				var ctrl: Control = node as Control
+				var ctrl_center: Vector2 = ctrl.get_global_transform_with_canvas() * (ctrl.size * 0.5)
+				x = ctrl_center.x
+				y = ctrl_center.y
+				resolved_from = "node_path:Control"
+			elif node is Node3D:
+				var cam: Camera3D = get_viewport().get_camera_3d()
+				if cam == null:
+					_send_response({"error": "node_path points at a Node3D but no Camera3D is active", "hint": "Use x/y pixels or world_position."})
+					return
+				var n3: Node3D = node as Node3D
+				if cam.is_position_behind(n3.global_position):
+					_send_response({"error": "Node3D is behind the active Camera3D: %s" % node_path})
+					return
+				var node_screen: Vector2 = cam.unproject_position(n3.global_position)
+				x = node_screen.x
+				y = node_screen.y
+				resolved_from = "node_path:Node3D"
+			else:
+				_send_response({
+					"error": "node_path must point at a Control or Node3D, got %s" % node.get_class(),
+					"hint": "Pass x/y pixels, world_position {x,y,z}, a Control (clicks its centre), or a Node3D (clicks its unprojected global_position).",
+				})
+				return
+		elif params.has("node_path") or params.has("world_position"):
+			_send_response({"error": "node_path / world_position must not be empty"})
+			return
 
 	var pos: Vector2 = Vector2(x, y)
 
@@ -684,15 +834,22 @@ func _cmd_click(params: Dictionary) -> void:
 	release_event.pressed = false
 	Input.parse_input_event(release_event)
 
-	_send_response({"success": true, "clicked": {"x": x, "y": y, "button": button}})
+	var payload: Dictionary = {"success": true, "clicked": {"x": x, "y": y, "button": button}}
+	if resolved_from != "":
+		payload["resolved_from"] = resolved_from
+	_send_response(payload)
 
 
 # --- Key Press ---
-## @note key taps the key for one frame and auto-releases it. To hold a key (walking, sprinting), use action + pressed instead of key.
+## @note key taps the key for one frame and auto-releases it (note: one-frame tap). To hold a key (walking, sprinting), use action + pressed instead of key. If a UI or _unhandled_input handler ignores an injected key, try route:"viewport" (Viewport.push_input instead of Input.parse_input_event) or send the matching action, e.g. {action:"ui_cancel", pressed:true}.
 func _cmd_key_press(params: Dictionary) -> void:
 	var action: String = params.get("action", "")
 	var key: String = params.get("key", "")
 	var pressed: bool = params.get("pressed", true)
+	var route: String = str(params.get("route", "input")).to_lower()
+	if route != "input" and route != "viewport":
+		_send_response({"error": "Unknown route: %s" % route, "accepted_keys": ["input", "viewport"]})
+		return
 
 	if action.length() > 0:
 		# Simulate an action press/release
@@ -706,14 +863,18 @@ func _cmd_key_press(params: Dictionary) -> void:
 	if key.length() > 0:
 		var keycode: int = _string_to_keycode(key)
 		if keycode == KEY_NONE:
-			_send_response({"error": "Unknown key: %s" % key})
+			var available: Array = _key_map.keys()
+			available.sort()
+			_send_response({"error": "Unknown key: %s" % key, "available_keys": available})
 			return
 
 		var event: InputEventKey = InputEventKey.new()
 		event.keycode = keycode as Key
 		event.physical_keycode = keycode as Key
 		event.pressed = pressed
-		Input.parse_input_event(event)
+		if key.length() == 1:
+			event.unicode = key.unicode_at(0)
+		_push_key_event(event, route)
 
 		if pressed:
 			# Auto-release after a frame
@@ -721,8 +882,10 @@ func _cmd_key_press(params: Dictionary) -> void:
 			var release_event: InputEventKey = InputEventKey.new()
 			release_event.keycode = keycode as Key
 			release_event.physical_keycode = keycode as Key
+			if key.length() == 1:
+				release_event.unicode = key.unicode_at(0)
 			release_event.pressed = false
-			Input.parse_input_event(release_event)
+			_push_key_event(release_event, route)
 
 		# key 是「敲一下」：下一帧就松开，所以按住走位这类需求在它上面必然是
 		# 假的（而且静默成功）。回执里直接点出另一条路，别让调用方自己发现。
@@ -730,11 +893,21 @@ func _cmd_key_press(params: Dictionary) -> void:
 			"success": true,
 			"key": key,
 			"pressed": pressed,
-			"note": "key is a one-frame tap: it is released automatically on the next frame. To hold a key across frames use action + pressed (Input.action_press / action_release), e.g. {action: \"move_right\", pressed: true} then {action: \"move_right\", pressed: false}.",
+			"route": route,
+			"note": "key is a one-frame tap: it is released automatically on the next frame. To hold a key across frames use action + pressed (Input.action_press / action_release), e.g. {action: \"move_right\", pressed: true} then {action: \"move_right\", pressed: false}. If a UI handler ignores this key, retry with route: \"viewport\" or send the matching action (e.g. ui_cancel).",
 		})
 		return
 
 	_send_response({"error": "Must provide 'key' or 'action' parameter"})
+
+
+## 按键注入通道：input 走 Input.parse_input_event（默认），viewport 走
+## Viewport.push_input（直接进视口输入管线，UI/快捷键处理能收到）。
+func _push_key_event(event: InputEventKey, route: String) -> void:
+	if route == "viewport":
+		get_viewport().push_input(event)
+	else:
+		Input.parse_input_event(event)
 
 
 # --- Mouse Move ---
@@ -844,7 +1017,7 @@ func _string_to_keycode(key_str: String) -> int:
 
 
 # --- Eval: Execute arbitrary GDScript at runtime ---
-## @note Code is wrapped in `func _run():` — write `return <expr>` to get a value; a bare expression only yields null. Runtime errors do not raise into eval; their backtrace appears in godot_get_debug_output.
+## @note Code is wrapped in `func _run():` — write `return <expr>` to get a value; a bare expression only yields null. Dictionary keys must be quoted: return {"need": 1}, not {need: 1}. Do not use `:=` on a Variant (dict.get(), array[i]): write `var x: Variant = ...` or plain `=`. Variables declared inside if/for/while are block-scoped. `$Path` and `self` refer to the detached eval Node, not your scene: use get_tree().root.get_node("/root/..."). Runtime errors do not raise into eval; their backtrace appears in godot_get_debug_output.
 func _cmd_eval(params: Dictionary) -> void:
 	if _local_debugger:
 		_send_response({"error": EVAL_DEBUGGER_REFUSAL, "diagnosis": "debugger-trap", "next": "run the code with godot_run_headless --script, or restart the instance without debug:true"})
@@ -872,12 +1045,15 @@ func _run():
 	if err != OK:
 		# 只回一个错误码等于没说：ERR_PARSE_ERROR (43) 不指位置。Godot 也没有
 		# 暴露 parse 消息的 API（get_error_line 在 4.x 上不存在），所以把包装后的
-		# 源码、用户代码起始行和最常见的原因按序给出。
+		# 源码、用户代码起始行和最常见的坑按序给出；插件还会把引擎原话附上。
 		var start_line: int = _eval_user_start_line(script_source)
 		var causes: PackedStringArray = PackedStringArray()
 		if _mixed_indent(code):
 			causes.append("mixed indentation: your snippet uses both tabs and spaces — use tabs only")
-		causes.append("an identifier that exists in your scene is NOT in scope — eval runs in a detached Node, so use get_tree().root.get_node(\"/root/X\") instead of a bare name or $Path")
+		causes.append("dictionary keys must be quoted: write {\"need\": value}, not {need: value} (unquoted keys are parsed as identifiers)")
+		causes.append("do not use := when the right side is a Variant (dict.get(), array[i], a bare name from get_node()); write `var x: Variant = ...` or plain `var x = ...`")
+		causes.append("variables declared inside if / for / while are block-scoped and invisible after the block; declare them before the block")
+		causes.append("eval runs in a detached Node: `$Path` / `self` / scene node names are NOT in scope — use get_tree().root.get_node(\"/root/X\") or get_tree().current_scene")
 		causes.append("unbalanced brackets or quotes in the snippet")
 		var hint: String = "Check these in order: "
 		for i in causes.size():
@@ -1058,6 +1234,7 @@ func _cmd_set_property(params: Dictionary) -> void:
 			"expected": _type_name_of(current),
 			"actual": _type_name_of(value),
 			"hint": "Pass the value in the property's own type, or set type_hint explicitly (int, float, string, bool, vector2, color, ...).",
+			"available_type_hints": ["int", "float", "string", "bool", "vector2", "vector2i", "vector3", "vector3i", "color", "quaternion", "rect2", "aabb", "basis", "transform3d", "transform2d"],
 		})
 		return
 	node.set(property, value)
@@ -1238,7 +1415,9 @@ func _cmd_get_instance_info() -> void:
 		# warnings、bake/http/websocket 的失败不再折叠成 success）在它上面完全
 		# 静默失效——没有这个字段，插件就只能"接管成功"却一条新行为都不生效。
 		# 加新命令或改现有命令的返回契约时同步 +1。
-		"protocol": 5,
+		# 6: batch 命令；click 的 node_path/world_position；key_press 的 route；
+		#    warnings 附带 accepted_keys；spawn_node 校验属性名。
+		"protocol": 6,
 	})
 
 
@@ -1364,10 +1543,38 @@ func _json_to_variant(value: Variant, type_hint: String = "") -> Variant:
 			var parser: JSON = JSON.new()
 			if parser.parse(trimmed) == OK:
 				value = parser.data
+	# type_hint 大小写不敏感（提示里写的是 vector2/color，历史调用里也有 Vector2）。
+	# 标量提示（int/float/string/bool）也在这里真正转换，而不是原样透传后
+	# 在类型校验处报一句猜谜式的 mismatch。
+	if type_hint != "" and not value is Dictionary and not value is Array:
+		match type_hint.to_lower():
+			"int":
+				return int(value)
+			"float":
+				return float(value)
+			"string", "str":
+				return str(value)
+			"bool", "boolean":
+				if value is String:
+					return (value as String).to_lower() == "true"
+				return bool(value)
+	var canonical: String = type_hint
+	match type_hint.to_lower():
+		"vector2": canonical = "Vector2"
+		"vector2i": canonical = "Vector2i"
+		"vector3": canonical = "Vector3"
+		"vector3i": canonical = "Vector3i"
+		"color": canonical = "Color"
+		"quaternion": canonical = "Quaternion"
+		"rect2": canonical = "Rect2"
+		"aabb": canonical = "AABB"
+		"basis": canonical = "Basis"
+		"transform3d": canonical = "Transform3D"
+		"transform2d": canonical = "Transform2D"
 	if value is Dictionary:
 		var dict: Dictionary = value
 		# Explicit type hints take priority
-		match type_hint:
+		match canonical:
 			"Vector2":
 				return Vector2(float(dict.get("x", 0)), float(dict.get("y", 0)))
 			"Vector2i":
@@ -2050,15 +2257,52 @@ func _cmd_spawn_node(params: Dictionary) -> void:
 	if node_name.length() > 0:
 		instance.name = node_name
 
-	# Apply properties if provided
-	var properties: Dictionary = params.get("properties", {})
-	for prop_name in properties:
-		var raw_value: Variant = properties[prop_name]
-		var value: Variant = _json_to_variant_for_property(instance, prop_name, raw_value)
-		instance.set(prop_name, value)
+	# Apply properties if provided; unknown names are rejected with the real
+	# property list instead of being handed to Object.set() (which silently
+	# does nothing and leaves callers guessing field names).
+	var raw_properties: Variant = params.get("properties", {})
+	if not raw_properties is Dictionary:
+		instance.free()
+		_send_response({"error": "properties must be an object of {property_name: value}"})
+		return
+	var properties: Dictionary = raw_properties
+	if not properties.is_empty():
+		var known: Array = _object_property_names(instance)
+		var missing: Array = []
+		for raw_prop in properties.keys():
+			var prop_key: String = str(raw_prop)
+			if not known.has(prop_key):
+				missing.append(prop_key)
+		if not missing.is_empty():
+			var shown: Array = _visible_property_names(instance)
+			if shown.is_empty():
+				shown = known.slice(0, 24)
+			else:
+				shown = shown.slice(0, 24)
+			instance.free()
+			_send_response({
+				"error": "Unknown property(ies) for %s: %s" % [type_name, ", ".join(PackedStringArray(missing))],
+				"available_properties": shown,
+				"hint": "Use one of available_properties; get_node_info on an existing node lists all editor-visible properties.",
+			})
+			return
+		for prop_name in properties:
+			var raw_value: Variant = properties[prop_name]
+			var value: Variant = _json_to_variant_for_property(instance, prop_name, raw_value)
+			instance.set(prop_name, value)
 
 	parent.add_child(instance)
 	_send_response({"success": true, "name": instance.name, "type": type_name, "path": str(instance.get_path())})
+
+
+## 对象声明的全部属性名（含不可见但可 set 的），用于校验用户传入的属性键。
+func _object_property_names(obj: Object) -> Array:
+	var names: Array = []
+	for prop in obj.get_property_list():
+		var prop_name: String = str(prop.get("name", ""))
+		if not prop_name.is_empty() and not names.has(prop_name):
+			names.append(prop_name)
+	return names
 
 
 # --- Set Shader Parameter ---
@@ -2090,6 +2334,17 @@ func _cmd_set_shader_param(params: Dictionary) -> void:
 		return
 
 	var shader_mat: ShaderMaterial = material as ShaderMaterial
+	if shader_mat.shader != null:
+		var available_params: Array = []
+		for uniform in shader_mat.shader.get_shader_uniform_list():
+			available_params.append(str(uniform.get("name", "")))
+		if not available_params.is_empty() and not available_params.has(param_name):
+			_send_response({
+				"error": "Unknown shader parameter: %s" % param_name,
+				"available_parameters": available_params,
+				"hint": "Use one of available_parameters (the uniform names declared in the shader).",
+			})
+			return
 	var raw_value: Variant = params.get("value", null)
 	var type_hint: String = params.get("type_hint", "")
 	var value: Variant = _json_to_variant(raw_value, type_hint)

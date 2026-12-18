@@ -448,9 +448,10 @@
 
 | command | 读取的键 |
 | --- | --- |
+| `batch` | `commands` |
 | `screenshot` | `save_path` |
-| `click` | `x` · `y` · `button` |
-| `key_press` | `action` · `key` · `pressed` |
+| `click` | `x` · `y` · `button` · `world_position` · `node_path` |
+| `key_press` | `action` · `key` · `pressed` · `route` |
 | `eval` | `code` |
 | `wait` | `frames` · `frame_type` · `physics` |
 | `mouse_move` | `x` · `y` · `relative_x` · `relative_y` |
@@ -509,10 +510,12 @@
 键名看不出来、但会决定成败的约定。摘自各命令函数上方的 `## @note`，与 `godot_command_spec` 返回的 `notes` 同源：
 
 - `await_signal` — Two-step: this call registers a listener and returns {pending, token}; send whatever triggers the signal, then poll with await_signal_poll. It does not block.
+- `batch` — Runs each {command, params} item in order inside one request and returns {success, count, results}; each result is that command's normal response plus its command name. Nested batch is rejected. Prefer commands=[...] on the godot_command tool, which calls this for you.
+- `click` — x/y are viewport pixels. Omit both to pass node_path (a Control clicks its on-screen centre; a Node3D clicks its unprojected global_position) or world_position {x,y,z}; 3D screen coordinates drift with camera/window size, so prefer these over guessing.
 - `environment` — action is required: get (read-only) or set (writes). Parameter keys are only applied under action=set; sending them with get returns the unchanged state.
-- `eval` — Code is wrapped in `func _run():` — write `return <expr>` to get a value; a bare expression only yields null. Runtime errors do not raise into eval; their backtrace appears in godot_get_debug_output.
+- `eval` — Code is wrapped in `func _run():` — write `return <expr>` to get a value; a bare expression only yields null. Dictionary keys must be quoted: return {"need": 1}, not {need: 1}. Do not use `:=` on a Variant (dict.get(), array[i]): write `var x: Variant = ...` or plain `=`. Variables declared inside if/for/while are block-scoped. `$Path` and `self` refer to the detached eval Node, not your scene: use get_tree().root.get_node("/root/..."). Runtime errors do not raise into eval; their backtrace appears in godot_get_debug_output.
 - `http_request` — status_code 0 means no response arrived (refused, DNS failure, timeout) and success is false; HTTP 4xx/5xx still return a positive status_code and success true.
-- `key_press` — key taps the key for one frame and auto-releases it. To hold a key (walking, sprinting), use action + pressed instead of key.
+- `key_press` — key taps the key for one frame and auto-releases it (note: one-frame tap). To hold a key (walking, sprinting), use action + pressed instead of key. If a UI or _unhandled_input handler ignores an injected key, try route:"viewport" (Viewport.push_input instead of Input.parse_input_event) or send the matching action, e.g. {action:"ui_cancel", pressed:true}.
 - `navigation_3d` — bake reports polygon_count and vertex_count; success is false when it produced an empty mesh (the region had no geometry to bake from).
 - `screenshot` — Pass save_path to have the game write the PNG and return its path; without it the PNG comes back as base64 in data.
 - `websocket` — connect succeeds only once the handshake reaches OPEN; on failure it returns connected:false plus the state.

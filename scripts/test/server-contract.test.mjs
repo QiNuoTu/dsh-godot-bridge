@@ -160,3 +160,87 @@ test('PARAM_SETS 覆盖 environment 的 get/set 参数，与索引同源', () =>
   assert.ok(inServer.has('fog_enabled'))
   assert.ok(inServer.has('action'))
 })
+
+test('batch：dispatch 抽取成函数，子命令回执收进数组统一回包', () => {
+  assert.match(GD, /func _dispatch_command\(command: String, params: Dictionary\)/, 'dispatch 必须独立，batch 才能顺序 await 子命令')
+  assert.match(GD, /"batch":\s*\n\s*await _cmd_batch\(params\)/, 'dispatch 要挂上 batch')
+  assert.match(GD, /func _cmd_batch\(params: Dictionary\)/, '需要 batch 处理函数')
+  assert.match(GD, /_batch_depth/, '需要批处理标记，子命令响应不写 socket')
+  assert.match(GD, /_batch_results/, '子命令回执暂存数组')
+  assert.match(GD, /nested batch is not allowed/, '嵌套 batch 要明确拒绝')
+  assert.match(GD, /"result[s]?": results|"results": results/, 'batch 回执带 results')
+  assert.match(GD, /protocol":\s*6/, '新增 batch / 改契约后协议升到 6')
+  const runtime = readFileSync(new URL('../../plugin/lib/runtime.mjs', import.meta.url), 'utf8')
+  assert.match(runtime, /const PROTOCOL = 6/)
+
+  const spec = JSON.parse(readFileSync(new URL('../../plugin/command-spec.json', import.meta.url), 'utf8'))
+  assert.deepEqual(spec.commands.batch.keys, ['commands'], '索引里 batch 只读 commands')
+  assert.ok(Array.isArray(spec.commands.batch.notes) && spec.commands.batch.notes.length > 0, 'batch 要有语义说明')
+})
+
+test('未知参数键的回执附 accepted_keys（实际可用键名列表）', () => {
+  assert.match(GD, /func _finalize_response\(data: Dictionary, command: String\)/, '统一补 warnings/accepted_keys')
+  assert.match(GD, /data\["accepted_keys"\] = PARAM_SETS\[command\]/, '把该命令实际接受的键名列表带回去')
+  assert.match(GD, /_current_command/, '需要记录当前命令名以查 PARAM_SETS')
+  const dispatch = GD.indexOf('match command:')
+  assert.ok(GD.indexOf('_collect_unknown_keys(command, params)') < dispatch, '未知键收集要在派发前')
+})
+
+test('click 支持 node_path / world_position，避免硬猜 3D 屏幕坐标', () => {
+  const body = GD.slice(GD.indexOf('func _cmd_click'), GD.indexOf('func _cmd_key_press'))
+  assert.match(body, /params\.get\("node_path"/)
+  assert.match(body, /params\.get\("world_position"/)
+  assert.match(body, /unproject_position/)
+  assert.match(body, /get_global_transform_with_canvas/)
+  assert.match(body, /resolved_from/)
+  const spec = JSON.parse(readFileSync(new URL('../../plugin/command-spec.json', import.meta.url), 'utf8'))
+  for (const key of ['x', 'y', 'button', 'node_path', 'world_position']) {
+    assert.ok(spec.commands.click.keys.includes(key), 'click 索引缺键: ' + key)
+  }
+})
+
+test('key_press 支持 route:"viewport"，未知键回执列出 available_keys', () => {
+  const body = GD.slice(GD.indexOf('func _cmd_key_press'), GD.indexOf('func _cmd_mouse_move'))
+  assert.match(body, /params\.get\("route"/)
+  assert.match(body, /push_input/)
+  assert.match(body, /available_keys/)
+  const spec = JSON.parse(readFileSync(new URL('../../plugin/command-spec.json', import.meta.url), 'utf8'))
+  assert.ok(spec.commands.key_press.keys.includes('route'), 'key_press 索引缺 route')
+})
+
+test('spawn_node 与 headless operations 对未知属性给出实际可用属性列表', () => {
+  const spawn = GD.slice(GD.indexOf('func _cmd_spawn_node'), GD.indexOf('func _cmd_set_shader_param'))
+  assert.match(spawn, /_object_property_names/)
+  assert.match(spawn, /Unknown property\(ies\)/)
+  assert.match(spawn, /available_properties/)
+
+  const ops = readFileSync(new URL('../../plugin/godot_operations.gd', import.meta.url), 'utf8')
+  assert.match(ops, /func _is_known_property/)
+  assert.match(ops, /func _report_unknown_properties/)
+  assert.match(ops, /Available properties:/)
+  for (const fn of ['modify_node', 'create_resource', 'manage_resource']) {
+    const start = ops.indexOf('func ' + fn + '(')
+    assert.ok(start >= 0, '缺少函数 ' + fn)
+    const next = ops.indexOf('\nfunc ', start + 5)
+    const body = ops.slice(start, next < 0 ? ops.length : next)
+    assert.match(body, /_is_known_property/, fn + ' 要校验属性名')
+  }
+})
+
+test('set_shader_param 未知 uniform 时列出 available_parameters', () => {
+  const body = GD.slice(GD.indexOf('func _cmd_set_shader_param'), GD.indexOf('func _cmd_audio_play'))
+  assert.match(body, /get_shader_uniform_list/)
+  assert.match(body, /available_parameters/)
+  assert.match(body, /Unknown shader parameter/)
+})
+
+test('eval 编译失败提示覆盖字典键加引号 / := Variant / 块作用域 / 脱离场景', () => {
+  const body = GD.slice(GD.indexOf('func _cmd_eval'), GD.indexOf('func _indent_code'))
+  assert.match(body, /dictionary keys must be quoted/)
+  assert.match(body, /Variant/)
+  assert.match(body, /block-scoped/)
+  assert.match(body, /detached Node/)
+  const note = GD.slice(GD.indexOf('## @note Code is wrapped in `func _run():`'), GD.indexOf('func _cmd_eval'))
+  assert.match(note, /quoted/)
+  assert.match(note, /block-scoped/)
+})
