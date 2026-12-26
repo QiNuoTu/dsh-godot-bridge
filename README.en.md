@@ -2,7 +2,7 @@
 
 # dsh-godot-bridge
 
-[![version](https://img.shields.io/badge/version-0.3.0-58a6ff?style=flat-square)](https://github.com/QiNuoTu/dsh-godot-bridge/releases)
+[![version](https://img.shields.io/badge/version-0.4.0-58a6ff?style=flat-square)](https://github.com/QiNuoTu/dsh-godot-bridge/releases)
 [![DSH](https://img.shields.io/badge/DSH-0.3.0%20~%200.4.0-1f6feb?style=flat-square)](https://github.com/deepseek-ai/deepseek-harness)
 [![Godot](https://img.shields.io/badge/Godot-4.8-478cbf?style=flat-square&logo=godotengine&logoColor=white)](https://godotengine.org)
 [![license](https://img.shields.io/badge/license-MIT-3fb950?style=flat-square)](LICENSE)
@@ -64,6 +64,8 @@ Restart DSH, then set the engine path once — Plugins → dsh-godot-bridge → 
 > Going from 0.1.x to 0.2.0 also needs a DSH restart: DSH itself moves from 0.2.2/0.2.3 to 0.3.0 and the plugin registers its tools a different way (see the note above). Tool names, parameters and results are unchanged, and so is skill/gating behaviour.
 >
 > Upgrading from 0.2.x to 0.3.0: restart DSH and call `godot_run_project` again — the protocol bumps to 8, stale instances are rejected explicitly and `autoload/mcp_interaction_server.gd` is rewritten. The two new tools `godot_run_sequence` / `godot_profile` are gated by the skills like every other `godot_*` tool; existing tools and commands stay compatible.
+>
+> Upgrading from 0.3.0 to 0.4.0: restart DSH and call `godot_run_project` again so the autoload is rewritten; the protocol stays 8 and existing tools/parameters remain compatible. `godot_command` gains `wait_for`, `state`, `ui` and `clip`, and `pause_game`/`step_frames`/`await_signal`/`key_press`/`screenshot`/`capture_sequence`/`get_scene_tree`/`profile`/`run_sequence` gain optional parameters while keeping old call shapes working.
 
 ## Tools
 
@@ -129,7 +131,7 @@ After 100 consecutive commands, object count (1528), node count (10) and orphan 
 
 ### Coverage
 
-119 callable commands in total (56 with action branches, 63 direct; the server index has 120 including the internal `get_instance_info`), verified by domain:
+123 callable commands in total (60 with action branches, 63 direct; the server index has 124 including the internal `get_instance_info`), verified by domain:
 
 **2D**: scene tree / UI / performance queries, keyboard and mouse injection, touch, property reads and writes, method calls, `eval`, scene instantiation and switching, physics frame stepping, signals, group and class search.
 
@@ -219,6 +221,27 @@ Verified: **163 tests pass** (new `project-path` / `screenshot-output` / `eval-r
 
 Verified: **203 tests pass** (new `launch-options`, `exit-report` and `sequence-tool` groups); `npm run check` passes; live Godot 4.8.stable runs verified graceful exit (the game's `NOTIFICATION_WM_CLOSE_REQUEST` cleanup log appears in `exit_report`), leaked object/resource names and exit-phase logs under verbose, forced termination when `grace_ms` expires, launch with `leak` user args plus `resolution`/`verbose`, `user_data_dir` isolation (`get_instance_info.user_dir` inside the isolated root), `step_frames` advancing exactly 5 frames, paused `capture_sequence`, `record_video` + manifest, `profile` JSON/CSV, `ui_regions` real mouse clicks reaching custom `_input`, `run_sequence` assertions/captures/runtime `SCRIPT ERROR` checks, `capture_on_event` conditions/arg-bearing signals/timeout/cancel, and `--write-movie` producing an AVI (note `--write-movie` needs the windowed renderer; Godot's headless dummy renderer crashes on it).
 
+### Round six: merging useful capabilities from the codex downstream fork (0.4.0)
+
+Selected the improvements from the independent `codex-godot-bridge` fork that matter most for driving and testing games and fit this plugin's architecture (Node tool layer + single-file autoload), leaving out its Codex/stdio transport and desktop-isolation launcher:
+
+| Capability | Implementation |
+|---|---|
+| Freeze nodes that keep running while paused | `pause_game` adds `action:"inspect"` (lists ALWAYS/WHEN_PAUSED nodes, callbacks, system counts; optional `watch` before/after), `action:"freeze"` (temporarily sets processable nodes inside `root_path`/`node_paths` to `PAUSABLE`; optional `particles` zeroes GPU particle `speed_scale`, `tweens` pauses scene tweens; bridge and root Window are never modified), `action:"thaw"` (restores the pre-freeze pause state) and `action:"resume"`. `step_frames` temporarily restores modes, advances exact frames and re-freezes, reporting `interrupted`/`pause_after` |
+| Pause on the signal frame + condition waits | `await_signal` adds `pause_on_emit:true` and `freeze:{...}`: pauses on the emitting frame (optionally deep-freezing); `await_signal_poll` returns the freeze result. New `wait_for` command waits on node existence, property comparisons (`eq/ne/gt/gte/lt/lte/between/contains/changed/approx`, nested `path`, `stable_frames`, `timeout_ms`, `pause_on_match`/`freeze`) or an `await_signal` token |
+| Property snapshots and restore | New `state` command: `save` records up to 24 explicit scene properties (scalars/vectors/colors/transforms), `diff`/`restore` compare and write back (same scene instance, validate all targets before writing, re-read to detect setter side effects), `list`/`drop` manage up to 8 snapshots |
+| Semantic operations on standard Controls | New `ui` command: `list`/`click`/`set_text`/`set_value`/`toggle`/`select`; targets by text/name/type/node_path, verifies the real hover target before clicking, or clicks `uv:{x,y}` on custom-drawn HUDs; returns centre, visible/disabled/interactable state and blocking source |
+| First-person chord input | `key_press` adds chord mode: `keys`/`actions` combinations, `look:{x,y}` total movement, `look_space`, `hold_frames`, `frame_type` and `step:true` (paused stepping); releases automatically and rejects repeated/already-held input |
+| Pre/post-event clips | New `clip` command (`arm`/`trigger`/`status`/`save`/`cancel`): rolling buffer of `pre_frames`, signal or manual trigger, keeps `post_frames`, `prime:true` fills the buffer first; `save` encodes JPEG in-engine and writes a silent MJPEG AVI (never overwrites; `fps`/`quality`/`max_width`/`max_height`/`region`) |
+| Screenshot diff and pixel probes | `screenshot` adds `probes:[{x,y}]` (source RGBA8 before crop/resize), `compare_to` and `pixel_tolerance` (changed pixels/ratio, mean/max channel delta; auto-crops a full-viewport reference when `region` is used); `capture_sequence` adds `layout:"sheet"` + `columns` contact sheets and `compare` first/last diff |
+| Compact scene tree and snapshots | `get_scene_tree` adds compact mode (`format:"compact"/"objects"/"summary"`, `properties` up to 12 columns, `group`/`path`/`name`/`type` filters, `limit`/`offset` paging, `truncated`/`next_offset`) plus named `snapshot` and row-level `compare_to` diff (added/removed/changed columns, `diff_limit`) |
+| Performance timeline | `profile` adds `mark` and `events:true` (command, watched signal and clip-trigger events), `threshold_ms`/`slow_frames`, `top` alias, `snapshot`/`compare_to` baseline deltas, and events in JSON/CSV exports |
+| Reuse any command inside sequences | `run_sequence` adds a generic `{command, params}` step to chain `ui`/`state`/`wait_for`/`pause_game`/`step_frames`/`clip`/`profile` (nested `batch`/`run_sequence` rejected) |
+| Eval stability and indentation | Eval now reuses a 96-slot compile pool (still an isolated Node per execution) and normalizes space-only indentation to tabs, rejecting only truly mixed tabs+spaces |
+| Launch flags and log diagnostics | `godot_run_project` adds `mute`/`audio_driver`, `rendering_method`/`rendering_driver`, `window_mode`, `disable_vsync`; `godot_get_debug_output(format:"summary")` groups raw output into counted issues with file:line and stacks (`severity`/`limit`/`stack_depth`/`offset`, `scope:"incremental"|"all"`) |
+
+Verified: **217 tests pass** (new `diagnostics` / `merge-v040` groups and expanded `launch-options`); `npm run check` passes; live Godot 4.8.stable runs verified deep freeze blocking an ALWAYS node and exact `step_frames` under freeze, `wait_for` conditions/nested path/timeout/freeze, `await_signal` freeze-on-emit, `ui` text click/typing/slider/toggle/select/`uv` click, `key_press` chords and look delta, `state` save/diff/restore, compact `get_scene_tree` paging/filters/snapshot diff, screenshot probes/compare/region, `capture_sequence` sheet and compare, `clip` signal trigger saving a structurally valid MJPEG AVI, `profile` events/mark/baseline delta/JSON/CSV, generic `run_sequence` command steps, and eval space vs mixed indentation.
+
 ### Not covered
 
 Full bidirectional `multiplayer` (server ↔ client), `rpc`, the export branch, XR and mobile, long-run stability (longest single session about 50 minutes), and differences between editor-run and standalone runs.
@@ -257,7 +280,7 @@ Only one user-visible change: **0.2.0 requires DSH ≥ 0.3.0**. Tool names, para
 
 ```bash
 npm run check     # plugin contract
-npm test          # regression tests (parameter wrapper, await_signal, activation gate, batch, paths/screenshots/eval runtime, launch options/exit report/sequence tool, JSON/validation/project generation — 203 tests)
+npm test          # regression tests (parameter wrapper, await_signal, activation gate, batch, paths/screenshots/eval runtime, launch options/exit report/sequence tool, diagnostics/0.4.0 merge, JSON/validation/project generation — 217 tests)
 npm run docs:params   # regenerate the command/action index from the server source
 
 # on-machine regression that needs a Godot binary (signal argument passing; this project verifies on 4.8)

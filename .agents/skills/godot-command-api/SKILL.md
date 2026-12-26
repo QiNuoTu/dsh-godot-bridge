@@ -45,6 +45,20 @@ whenToUse: 调用 godot_command 前后；遇到命令无响应、参数被忽略
 - **退出**：`quit`（`graceful:true` 传播 `NOTIFICATION_WM_CLOSE_REQUEST` 并发出 `Window.close_requested`）；`godot_stop_project` 默认优雅退出并返回 `exit_report`（泄漏/错误/退出阶段日志）。
 - **响应顶层 `id` 保留给协议请求回显**：命令自己的标识放在 `region_id` / `token` 等字段，避免与协议 id 冲突。
 
+## 0.4.0 新增与增强
+
+- **冻结与条件等待**：`pause_game` 支持 `action:"inspect"`（列出暂停时仍在运行的 ALWAYS/WHEN_PAUSED 节点，可带 `watch`）、`action:"freeze"`（在 `root_path`/`node_paths` 内临时屏蔽这些节点，`particles`/`tweens` 可选）、`action:"thaw"`、`action:"resume"`；`step_frames` 在冻结态下精确推进并报告 `interrupted`/`pause_after`。`await_signal` 支持 `pause_on_emit:true` + `freeze:{...}`；`wait_for` 支持节点存在性、属性比较（`eq/ne/gt/gte/lt/lte/between/contains/changed/approx`、`path`、`stable_frames`、`timeout_ms`、`pause_on_match`/`freeze`）或 await_signal token。
+- **状态快照**：`state` 的 `save`/`diff`/`restore`/`list`/`drop`，按 `watch:[{node_path, property}]` 保存最多 24 个显式属性（仅同一场景实例；不保护物理/RNG/文件）。
+- **标准 UI 操作**：`ui` 的 `list`/`click`/`set_text`/`set_value`/`toggle`/`select`，按文字/名称/类型/路径定位，点击前校验 hover；自绘 HUD 用 `action:"click"` + `uv:{x,y}`（无其他选择器）。
+- **组合输入**：`key_press` 的 `keys`/`actions`/`look`/`look_space`/`hold_frames`/`step`/`frame_type`；不能与 `pressed`/`route` 混用。
+- **事件短片**：`clip` 的 `arm`/`trigger`/`status`/`save`/`cancel`，`save` 生成静音 MJPEG `.avi`（需要渲染模式；不覆盖已有文件）。
+- **截图对比/探针**：`screenshot` 的 `probes`、`compare_to`、`pixel_tolerance`；`capture_sequence` 的 `layout:"sheet"`/`columns`/`compare`/`pixel_tolerance`。
+- **场景树紧凑模式**：`get_scene_tree` 的 `format`/`properties`/`group`/`path`/`limit`/`offset`/`snapshot`/`compare_to`/`diff_limit`/`name`/`type`（与旧嵌套树参数互不影响）。
+- **性能时间线**：`profile` 的 `mark`/`events`/`snapshot`/`compare_to`/`threshold_ms`/`top`。
+- **序列复用**：`run_sequence` 步骤支持 `{"command": "...", "params": {...}}`（禁止嵌套 `batch`/`run_sequence`）。
+- **eval**：纯空格缩进会自动归一化成 tab，真正混用 tab+空格才报错；编译槽复用（最多 96 个）。注意 eval 里连接的 lambda 在 eval Node 被释放后仍可能触发：不要在 lambda 里调用 `get_tree()` 或依赖 `self`，先把 `get_tree().current_scene` 存进局部变量。
+- **日志摘要**：`godot_get_debug_output(format:"summary")` 返回 `counts` + 去重合并的 `issues`（含文件/行号/截断栈），支持 `severity`/`limit`/`stack_depth`/`offset` 与 `scope:"all"`。
+
 ## 三条硬规则
 
 **① 不要给未知键。** 服务端只读它认识的名字。多传的键被静默忽略，少传的键走默认值。

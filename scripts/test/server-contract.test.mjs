@@ -306,16 +306,19 @@ test('quit 优雅退出：传播 WM_CLOSE_REQUEST 并在退出前回带快照', 
 test('精确帧控制：pause_game / step_frames 单帧推进并在 post_draw 重新冻结', () => {
   const spec = JSON.parse(readFileSync(new URL('../../plugin/command-spec.json', import.meta.url), 'utf8'))
   assert.ok(spec.commands.pause_game.keys.includes('paused'))
-  for (const key of ['frames', 'physics', 'frame_type']) assert.ok(spec.commands.step_frames.keys.includes(key), 'step_frames 索引缺: ' + key)
+  for (const key of ['frames', 'physics', 'frame_type', 'pause_after']) assert.ok(spec.commands.step_frames.keys.includes(key), 'step_frames 索引缺: ' + key)
   const step = GD.slice(GD.indexOf('func _step_one_render_frame'), GD.indexOf('func _step_one_physics_frame'))
   assert.match(step, /await tree\.process_frame/, '在 process_frame 时解冻')
-  assert.match(step, /tree\.paused = false/)
+  assert.match(step, /_freeze_start_step\(\)/)
   assert.match(step, /frame_post_draw/, '渲染完成后重新冻结')
   assert.match(step, /DisplayServer\.get_name\(\) == "headless"/, 'headless 退回 process_frame')
-  assert.match(step, /tree\.paused = true/)
-  const cmd = GD.slice(GD.indexOf('func _cmd_step_frames'), GD.indexOf('func _safe_file_prefix'))
-  assert.match(cmd, /tree\.paused = true/, '步进前先冻结')
-  assert.match(cmd, /"paused": true/, '结束后保持冻结')
+  assert.match(step, /_freeze_finish_step\(true\)/)
+  const advance = GD.slice(GD.indexOf('func _advance_game_frames'), GD.indexOf('# --- Condition helpers'))
+  assert.match(advance, /tree\.paused = true/, '步进前先冻结')
+  assert.match(advance, /"paused": tree\.paused/, '结束后报告暂停状态')
+  assert.match(advance, /"interrupted": interrupted/, '提前暂停要报告 interrupted')
+  assert.match(advance, /_freeze_start_step\(\)/)
+  assert.match(advance, /_freeze_finish_step\(interrupted or pause_after\)/)
 })
 
 test('capture_sequence / record_video：连续帧捕获、选择器与 manifest', () => {
@@ -430,10 +433,10 @@ test('profile：逐帧采样、百分位/1% low、CSV/JSON 导出', () => {
   assert.match(GD, /func _profile_write_json\(/)
   assert.match(GD, /_profile_on_process\(\)/, '_process 里要调用采样')
   const cmd = GD.slice(GD.indexOf('func _cmd_profile'), GD.indexOf('# --- UI semantic regions ---'))
-  for (const action of ['"start"', '"stop"', '"status"', '"reset"']) assert.ok(cmd.includes(action), 'profile 缺 action: ' + action)
+  for (const action of ['"start"', '"stop"', '"status"', '"reset"', '"mark"']) assert.ok(cmd.includes(action), 'profile 缺 action: ' + action)
   const spec = JSON.parse(readFileSync(new URL('../../plugin/command-spec.json', import.meta.url), 'utf8'))
-  assert.deepEqual(Object.keys(spec.commands.profile.actions).sort(), ['reset', 'start', 'status', 'stop'])
-  for (const key of ['save_path', 'output_format', 'include_series', 'interval_frames', 'max_samples', 'top_slowest']) {
+  assert.deepEqual(Object.keys(spec.commands.profile.actions).sort(), ['mark', 'reset', 'start', 'status', 'stop'])
+  for (const key of ['save_path', 'output_format', 'include_series', 'interval_frames', 'max_samples', 'top_slowest', 'label', 'events', 'snapshot', 'compare_to', 'threshold_ms', 'top']) {
     assert.ok(spec.commands.profile.keys.includes(key), 'profile 索引缺: ' + key)
   }
 })

@@ -79,6 +79,62 @@ var _profile_frame_seq: int = 0
 # ── UI 语义区域注册表（ui_regions 命令 / 游戏代码可直接调 register_ui_region） ──
 var _ui_regions: Dictionary = {}
 
+# ── 深度冻结（pause_game action:freeze / await_signal.pause_on_emit） ────────
+# 普通 tree.paused 只挡住 PAUSABLE 节点；PROCESS_MODE_ALWAYS / WHEN_PAUSED 的
+# 节点（计时器、动画、粒子、常驻逻辑）仍会继续跑，精确截图就抓不准。freeze 在
+# 指定范围内临时改写 process_mode（并可选压住 GPU 粒子 speed_scale 与 Tween），
+# 只记录并恢复「桥自己改过的」节点，不碰根 Window 和桥服务自身。
+var _freeze_active: bool = false
+var _freeze_stepping: bool = false
+var _freeze_roots: Array = []
+var _freeze_stored: Dictionary = {}
+var _freeze_tweens: Array = []
+var _freeze_particles: bool = false
+var _freeze_all_tweens: bool = false
+var _freeze_was_paused: bool = false
+
+# ── 属性快照（state 命令） ────────────────────────────────────────────────
+var _state_snapshots: Dictionary = {}
+
+# ── 场景树命名快照（get_scene_tree snapshot/compare_to） ────────────────────
+var _tree_named_snapshots: Dictionary = {}
+
+# ── 事件录像（clip 命令）：触发前后带帧缓存的静音 MJPEG AVI ─────────────────
+var _clip_state: String = "idle"   # idle / armed / triggered / ready / failed
+var _clip_source: Node = null
+var _clip_signal: String = ""
+var _clip_source_cb: Callable = Callable()
+var _clip_opts: Dictionary = {}
+var _clip_frames: Array = []       # [{image, frame, physics_frame, captured_us, readback_us, transform_us, width, height}]
+var _clip_pre: int = 8
+var _clip_post: int = 12
+var _clip_spacing: int = 2
+var _clip_limit: int = 8
+var _clip_next_frame: int = 0
+var _clip_deadline_ms: int = 0
+var _clip_trigger_us: int = 0
+var _clip_trigger_frame: int = 0
+var _clip_trigger_index: int = 0
+var _clip_readbacks: int = 0
+var _clip_cost_us: int = 0
+var _clip_peak: Dictionary = {}
+var _clip_failure: String = ""
+var _clip_discarded: int = 0
+
+# ── 性能采样事件标记（profile events/mark） ────────────────────────────────
+var _profile_events: Array = []
+var _profile_events_dropped: int = 0
+var _profile_track_events: bool = false
+var _profile_names: Dictionary = {}  # 命名性能基线 snapshot -> {summary, headless}
+
+# ── eval 编译槽复用（每次新建 GDScript 并 reload 会累计脚本引用） ────────────
+const EVAL_MAX_SLOTS: int = 96
+const EVAL_HEADER: String = "extends Node\n\nfunc execute():\n\tvar __result = null\n\t__result = await _run()\n\treturn __result\n\nfunc _run():\n"
+var _eval_pool: Array = []
+const FREEZE_MODES: Array = ["inherit", "pausable", "when_paused", "always", "disabled"]
+const COND_SAFE_INT: int = 9007199254740991
+const COND_OPS: Array = ["eq", "ne", "gt", "gte", "lt", "lte", "between", "contains", "changed", "approx"]
+
 ## 任意 UI 区域被激活（语义 click / invoke）时发出，参数为区域 id 与区域副本。
 signal ui_region_activated(id: String, region: Dictionary)
 
@@ -246,6 +302,11 @@ func _collect_unknown_keys(command: String, params: Dictionary) -> void:
 ## 按 command 分派。独立成函数是为了让 batch 能顺序 await 子命令——
 ## 子命令的 _send_response 在批处理模式下只把回执收进数组，不写 socket。
 func _dispatch_command(command: String, params: Dictionary) -> void:
+	if _profile_active and _profile_track_events and command != "profile" and command != "batch" and command != "run_sequence":
+		var ev_label: String = command
+		if (command == "ui" or command == "state") and params.has("action"):
+			ev_label += "." + str(params.get("action"))
+		_profile_record_event("command", ev_label)
 	match command:
 		# Async commands (use await)
 		"batch":
@@ -263,9 +324,17 @@ func _dispatch_command(command: String, params: Dictionary) -> void:
 		"quit":
 			_cmd_quit(params)
 		"pause_game":
-			_cmd_pause_game(params)
+			await _cmd_pause_game(params)
 		"step_frames":
 			await _cmd_step_frames(params)
+		"wait_for":
+			await _cmd_wait_for(params)
+		"state":
+			_cmd_state(params)
+		"ui":
+			_cmd_ui(params)
+		"clip":
+			await _cmd_clip(params)
 		"capture_sequence":
 			await _cmd_capture_sequence(params)
 		"record_video":
@@ -552,6 +621,7 @@ const ACTION_SETS: Dictionary = {
 	"camera_attributes": ["get"],
 	"canvas": ["create_layer", "create_modulate", "configure"],
 	"canvas_draw": ["clear"],
+	"clip": ["status", "cancel", "trigger", "arm", "save"],
 	"csg": ["create", "configure"],
 	"debug_draw": ["line", "sphere", "box", "clear"],
 	"environment": ["get", "set"],
@@ -568,10 +638,11 @@ const ACTION_SETS: Dictionary = {
 	"parallax": ["create_background", "add_layer", "configure"],
 	"path_2d": ["create", "add_point", "get_points"],
 	"path_3d": ["create", "add_point", "get_points", "set_points"],
+	"pause_game": ["inspect", "freeze", "thaw", "resume", "pause"],
 	"physics_2d": ["ray", "overlap", "point_query", "shape_query"],
 	"physics_3d": ["ray", "overlap"],
 	"play_animation": ["play", "stop", "pause", "get_list"],
-	"profile": ["start", "stop", "status", "reset"],
+	"profile": ["mark", "start", "stop", "status", "reset"],
 	"render_settings": ["get"],
 	"resource": ["load", "save", "exists"],
 	"rpc": ["call", "configure"],
@@ -580,10 +651,12 @@ const ACTION_SETS: Dictionary = {
 	"shape_2d": ["add_point", "set_points", "clear", "get_points"],
 	"skeleton_ik": ["start", "stop", "set_target"],
 	"sky": ["create"],
+	"state": ["save", "diff", "restore", "list", "drop"],
 	"terrain": ["get_height", "modify", "paint", "create"],
 	"tilemap": ["set_cells", "get_cell", "erase_cells", "get_used_cells"],
 	"time_scale": ["set"],
 	"touch": ["press", "release", "drag"],
+	"ui": ["list", "click", "set_text", "set_value", "toggle", "select"],
 	"ui_control": ["grab_focus", "release_focus", "configure", "get_info"],
 	"ui_item_list": ["get_items", "select", "add", "remove", "clear"],
 	"ui_menu": ["get_items", "add", "remove", "set_checked", "clear"],
@@ -613,7 +686,7 @@ const PARAM_SETS: Dictionary = {
 	"audio_effect": ["action", "bus_name", "effect_type", "enabled", "index", "properties"],
 	"audio_play": ["action", "bus", "from_position", "node_path", "pitch", "stream", "volume"],
 	"audio_spatial": ["action", "max_db", "max_distance", "node_path", "unit_size"],
-	"await_signal": ["node_path", "signal_name", "timeout"],
+	"await_signal": ["freeze", "node_path", "pause_on_emit", "signal_name", "timeout"],
 	"await_signal_poll": ["token"],
 	"batch": ["commands"],
 	"bone_pose": ["action", "node_path", "position", "rotation", "scale"],
@@ -623,9 +696,10 @@ const PARAM_SETS: Dictionary = {
 	"canvas_draw": ["action", "color", "parent_path"],
 	"capture_on_event": ["base_path", "condition", "cooldown_frames", "format", "height", "max_captures", "node_path", "physics", "post_frames", "prefix", "quality", "region", "save_dir", "scale", "signal_name", "timeout_frames", "timeout_seconds", "width"],
 	"capture_on_event_poll": ["cancel", "remove", "token"],
-	"capture_sequence": ["count", "every", "format", "frames", "height", "interval", "physics", "prefix", "quality", "region", "save_dir", "scale", "step", "width"],
+	"capture_sequence": ["columns", "compare", "count", "every", "format", "frames", "height", "interval", "layout", "physics", "pixel_tolerance", "prefix", "quality", "region", "save_dir", "scale", "step", "width"],
 	"change_scene": ["scene_path"],
 	"click": ["button", "node_path", "world_position", "x", "y"],
+	"clip": ["action", "fps", "interval_frames", "max_height", "max_width", "node_path", "post_frames", "pre_frames", "prime", "quality", "region", "save_path", "signal_name", "timeout_ms", "wait_ms"],
 	"connect_signal": ["method", "node_path", "signal_name", "target_path"],
 	"create_animation": ["animation_name", "length", "library", "loop_mode", "node_path", "tracks"],
 	"create_joint": ["damping", "initial_offset", "joint_type", "length", "node_a_path", "node_b_path", "parent_path", "rest_length", "softness", "stiffness"],
@@ -641,7 +715,7 @@ const PARAM_SETS: Dictionary = {
 	"get_node_info": ["node_path"],
 	"get_nodes_in_group": ["group"],
 	"get_property": ["node_path", "property"],
-	"get_scene_tree": ["changes_only", "max_depth", "name_filter", "root_path", "summary", "type_filter"],
+	"get_scene_tree": ["changes_only", "compare_to", "diff_limit", "format", "group", "limit", "max_depth", "name", "name_filter", "offset", "path", "properties", "root_path", "snapshot", "summary", "type", "type_filter"],
 	"gi": ["gi_type", "name", "parent_path", "size"],
 	"gridmap": ["action", "item", "node_path", "orientation", "x", "y", "z"],
 	"http_request": ["body", "headers", "method", "timeout", "url"],
@@ -649,7 +723,7 @@ const PARAM_SETS: Dictionary = {
 	"input_state": ["action", "mouse_mode", "x", "y"],
 	"instantiate_scene": ["parent_path", "scene_path"],
 	"key_hold": ["action", "key"],
-	"key_press": ["action", "key", "pressed", "route"],
+	"key_press": ["action", "actions", "frame_type", "hold_frames", "key", "keys", "look", "look_space", "pressed", "route", "step"],
 	"key_release": ["action", "key"],
 	"light_2d": ["action", "color", "energy", "name", "parent_path", "points", "range"],
 	"light_3d": ["action", "color", "energy", "light_type", "name", "node_path", "parent_path", "range", "shadows", "spot_angle"],
@@ -667,14 +741,14 @@ const PARAM_SETS: Dictionary = {
 	"path_2d": ["action", "name", "node_path", "parent_path", "point", "points"],
 	"path_3d": ["action", "name", "node_path", "parent_path", "point", "points"],
 	"pause": ["paused"],
-	"pause_game": ["paused"],
+	"pause_game": ["action", "limit", "node_paths", "observe_frames", "particles", "paused", "root_path", "tweens", "watch"],
 	"physics_2d": ["action", "collide_with_areas", "collide_with_bodies", "collision_mask", "from", "max_results", "node_path", "point", "position", "radius", "shape_type", "size", "to"],
 	"physics_3d": ["action", "collision_mask", "from", "node_path", "to"],
 	"physics_body": ["angular_damp", "angular_velocity", "bounce", "freeze", "friction", "gravity_scale", "linear_damp", "linear_velocity", "mass", "node_path", "sleeping"],
 	"play_animation": ["action", "animation", "node_path"],
 	"procedural_mesh": ["indices", "name", "normals", "parent_path", "uvs", "vertices"],
 	"process_mode": ["mode", "node_path"],
-	"profile": ["action", "include_series", "interval_frames", "max_samples", "output_format", "save_path", "top_slowest"],
+	"profile": ["action", "compare_to", "events", "include_series", "interval_frames", "label", "max_samples", "output_format", "save_path", "snapshot", "threshold_ms", "top", "top_slowest"],
 	"quit": ["delay_frames", "exit_code", "fallback_frames", "graceful"],
 	"raycast": ["collision_mask", "from", "to"],
 	"record_video": ["format", "frames", "height", "list_files", "prefix", "quality", "region", "save_dir", "scale", "step", "width"],
@@ -684,7 +758,7 @@ const PARAM_SETS: Dictionary = {
 	"resource": ["action", "node_path", "path", "property"],
 	"rpc": ["action", "args", "channel", "method", "mode", "node_path", "sync"],
 	"run_sequence": ["format", "height", "prefix", "quality", "region", "save_dir", "scale", "steps", "stop_on_fail", "width"],
-	"screenshot": ["async", "format", "height", "quality", "region", "return_image", "save_path", "scale", "width"],
+	"screenshot": ["async", "compare_to", "format", "height", "pixel_tolerance", "probes", "quality", "region", "return_image", "save_path", "scale", "width"],
 	"script": ["action", "node_path", "source"],
 	"scroll": ["amount", "direction", "x", "y"],
 	"serialize_state": ["action", "data", "max_depth", "node_path"],
@@ -696,12 +770,14 @@ const PARAM_SETS: Dictionary = {
 	"skeleton_ik": ["action", "node_path", "target"],
 	"sky": ["action", "bottom_color", "ground_color", "sky_type", "sun_energy", "top_color"],
 	"spawn_node": ["name", "parent_path", "properties", "type"],
-	"step_frames": ["frame_type", "frames", "physics"],
+	"state": ["action", "name", "watch"],
+	"step_frames": ["frame_type", "frames", "pause_after", "physics"],
 	"terrain": ["action", "color", "depth", "height_data", "height_delta", "max_height", "name", "node_path", "parent_path", "radius", "width", "x", "z"],
 	"tilemap": ["action", "cells", "node_path", "source_id", "x", "y"],
 	"time_scale": ["action", "time_scale"],
 	"touch": ["action", "index", "steps", "to_x", "to_y", "x", "y"],
 	"tween_property": ["duration", "ease_type", "final_value", "node_path", "property", "trans_type"],
+	"ui": ["action", "exact", "interactive_only", "limit", "name", "node_path", "root_path", "text", "type", "uv", "value", "visible_only"],
 	"ui_control": ["action", "anchor_preset", "min_size", "mouse_filter", "node_path", "tooltip"],
 	"ui_item_list": ["action", "index", "node_path", "text"],
 	"ui_menu": ["action", "checked", "id", "index", "node_path", "text"],
@@ -715,6 +791,7 @@ const PARAM_SETS: Dictionary = {
 	"video": ["action", "autoplay", "loop", "name", "node_path", "parent_path", "position", "video_path", "volume"],
 	"viewport": ["action", "color", "height", "msaa", "name", "node_path", "parent_path", "transparent_bg", "width"],
 	"wait": ["frame_type", "frames", "physics"],
+	"wait_for": ["exists", "frame_type", "freeze", "max", "min", "node_path", "op", "path", "pause_on_match", "property", "relative_tolerance", "stable_frames", "timeout_ms", "token", "tolerance", "value"],
 	"websocket": ["action", "message", "timeout", "url"],
 	"window": ["action", "borderless", "fullscreen", "height", "position", "title", "vsync", "width"],
 	"world_settings": ["action", "gravity", "physics_fps"],
@@ -798,7 +875,7 @@ func _cmd_batch(params: Dictionary) -> void:
 
 
 # --- Screenshot ---
-## @note Pass save_path (absolute OS path or user://) to have the game write the image and return its path; missing parent directories are created. Without save_path the image comes back as base64 in data. return_image:false suppresses base64 and tells the plugin not to read the file back for inline display (requires save_path) — use it when a screenshot only needs to exist on disk. format: "png" (default) or "jpg"/"jpeg"; quality: 1-100 for jpg; region: {x, y, width, height} crops; width/height resize (one side keeps aspect), or scale: 0.5 etc.; async (default true) encodes/writes on a worker thread so the game keeps rendering instead of stalling the main thread. Captures at the end of the current rendered frame (no extra frozen frame).
+## @note Pass save_path (absolute OS path or user://) to have the game write the image and return its path; missing parent directories are created. Without save_path the image comes back as base64 in data. return_image:false suppresses base64 and tells the plugin not to read the file back for inline display (requires save_path) — use it when a screenshot only needs to exist on disk. format: "png" (default) or "jpg"/"jpeg"; quality: 1-100 for jpg; region: {x, y, width, height} crops; width/height resize (one side keeps aspect), or scale: 0.5 etc.; async (default true) encodes/writes on a worker thread so the game keeps rendering instead of stalling the main thread. Captures at the end of the current rendered frame (no extra frozen frame). probes:[{x,y},...] (max 24) reads RGBA8 pixels from the source viewport image BEFORE crop/resize and returns probes:[{x,y,rgba:[r,g,b,a]}]. compare_to:"C:/path/ref.png" compares this capture against an earlier PNG/JPG and returns comparison:{changed_pixels, changed_ratio, mean_channel_delta, max_channel_delta}; pixel_tolerance (0-255, default 0) is the per-channel threshold above which a pixel counts as changed. With region, a full-viewport reference of the same source size is cropped to the same rectangle automatically.
 func _cmd_screenshot(params: Dictionary) -> void:
 	var save_path: String = str(params.get("save_path", ""))
 	var return_image: bool = bool(params.get("return_image", true))
@@ -809,12 +886,19 @@ func _cmd_screenshot(params: Dictionary) -> void:
 	var scale: float = float(params.get("scale", 0.0))
 	var region: Variant = params.get("region", null)
 	var async_mode: bool = bool(params.get("async", true))
+	var probes_raw: Variant = params.get("probes", null)
+	var compare_to: String = str(params.get("compare_to", ""))
+	var pixel_tolerance_raw: int = int(params.get("pixel_tolerance", 0))
+	var pixel_tolerance: int = clampi(pixel_tolerance_raw, 0, 255)
 
 	if not return_image and save_path.is_empty():
 		_send_response({
 			"error": "return_image:false requires save_path",
 			"hint": "Pass save_path (absolute OS path or user://) so the image is written to disk, or leave return_image true to receive base64 data.",
 		})
+		return
+	if pixel_tolerance_raw < 0 or pixel_tolerance_raw > 255:
+		_send_response({"error": "pixel_tolerance must be 0..255"})
 		return
 	# 从扩展名推断格式（仅当调用方没显式指定 format）。
 	var inferred_format: String = format_raw
@@ -827,6 +911,30 @@ func _cmd_screenshot(params: Dictionary) -> void:
 		_send_response({"error": opt_res.get("error", "invalid capture options")})
 		return
 	var spec: Dictionary = opt_res
+	var probes: Array = []
+	if probes_raw != null:
+		if not (probes_raw is Array) or (probes_raw as Array).is_empty() or (probes_raw as Array).size() > 24:
+			_send_response({"error": "probes must be an array of 1-24 {x,y} points"})
+			return
+		for pv in (probes_raw as Array):
+			if not (pv is Dictionary) or not (pv as Dictionary).has("x") or not (pv as Dictionary).has("y"):
+				_send_response({"error": "each probe must be {x, y} in source viewport pixels"})
+				return
+			var pd: Dictionary = pv
+			var px: int = int(pd["x"])
+			var py: int = int(pd["y"])
+			if px < 0 or py < 0:
+				_send_response({"error": "probe coordinates must be >= 0"})
+				return
+			probes.append({"x": px, "y": py})
+	if not probes.is_empty():
+		spec["grab"]["probes"] = probes
+	var ref_info: Dictionary = {}
+	if compare_to != "":
+		ref_info = _resolve_readable_image_path(compare_to, "compare_to")
+		if not ref_info.get("ok", false):
+			_send_response(ref_info.get("payload", {"error": "invalid compare_to path"}))
+			return
 	var prepare: Dictionary = {}
 	if not save_path.is_empty():
 		prepare = _prepare_output_path(save_path, "screenshot.png", "save_path")
@@ -860,6 +968,17 @@ func _cmd_screenshot(params: Dictionary) -> void:
 		payload["region"] = grabbed["region"]
 	if grabbed.has("resized_from"):
 		payload["resized_from"] = grabbed["resized_from"]
+	if grabbed.has("probes"):
+		payload["probes"] = grabbed["probes"]
+	if not ref_info.is_empty():
+		var comp: Dictionary = _compare_with_reference(image, str(ref_info["target"]), pixel_tolerance, grabbed)
+		if comp.has("error"):
+			_send_response({"success": false, "error": comp["error"], "width": grabbed["width"], "height": grabbed["height"]})
+			return
+		payload["comparison"] = comp
+		payload["compared_to"] = compare_to
+		if comp.has("reference_cropped"):
+			payload["comparison"]["reference_cropped"] = true
 
 	if not save_path.is_empty():
 		var target_path: String = prepare["target"]
@@ -905,6 +1024,74 @@ func _cmd_screenshot(params: Dictionary) -> void:
 	payload["encode_ms"] = Time.get_ticks_msec() - t0
 	payload["hint"] = "Pass save_path next time to have the game write the image itself instead of returning base64 (add return_image:false to only keep the file on disk)."
 	_send_response(payload)
+
+
+## 解析一个只读图片路径（compare_to）：绝对 OS 路径或 user://；res:// 不可读。
+func _resolve_readable_image_path(raw: String, label: String) -> Dictionary:
+	var p: String = raw.strip_edges()
+	if p == "":
+		return {"ok": false, "payload": {"error": "%s must not be empty" % label}}
+	if p.begins_with("res://"):
+		return {"ok": false, "payload": {"error": "%s must be an absolute OS path or a user:// path: %s" % [label, p], "hint": "Read-only comparison image; pass e.g. C:/tmp/shots/ref.png or user://shots/ref.png."}}
+	var target: String = p
+	if p.begins_with("user://"):
+		target = ProjectSettings.globalize_path(p)
+	elif not _is_os_absolute_path(p):
+		return {"ok": false, "payload": {"error": "%s must be an absolute OS path or a user:// path: %s" % [label, p], "path": p, "hint": "Pass the full path of an earlier screenshot (e.g. C:/tmp/shots/before.png)."}}
+	if not FileAccess.file_exists(target):
+		return {"ok": false, "payload": {"error": "%s file not found: %s" % [label, p], "path": p}}
+	return {"ok": true, "target": target, "display": p}
+
+
+## 逐像素比较两张同尺寸图片（RGBA 任一通道差值 > tolerance 记为变化像素）。
+func _image_difference(a: Image, b: Image, tolerance: int) -> Dictionary:
+	var w: int = a.get_width()
+	var h: int = a.get_height()
+	var changed: int = 0
+	var total_delta: float = 0.0
+	var max_delta: int = 0
+	for y in h:
+		for x in w:
+			var ca: Color = a.get_pixel(x, y)
+			var cb: Color = b.get_pixel(x, y)
+			var dr: int = absi(int(ca.r8) - int(cb.r8))
+			var dg: int = absi(int(ca.g8) - int(cb.g8))
+			var db: int = absi(int(ca.b8) - int(cb.b8))
+			var da: int = absi(int(ca.a8) - int(cb.a8))
+			var peak: int = maxi(maxi(dr, dg), maxi(db, da))
+			if peak > tolerance:
+				changed += 1
+			if peak > max_delta:
+				max_delta = peak
+			total_delta += float(dr + dg + db + da)
+	var pixels: float = float(maxi(w * h, 1))
+	return {
+		"changed_pixels": changed,
+		"changed_ratio": snappedf(float(changed) / pixels, 0.000001),
+		"mean_channel_delta": snappedf(total_delta / (pixels * 4.0), 0.0001),
+		"max_channel_delta": max_delta,
+	}
+
+
+## 把当前截图与参考文件比较；region 裁剪且参考图为同源完整视口尺寸时自动裁剪参考图。
+func _compare_with_reference(current: Image, ref_path: String, tolerance: int, grabbed: Dictionary) -> Dictionary:
+	var ref: Image = Image.new()
+	var load_err: int = ref.load(ref_path)
+	if load_err != OK or ref.is_empty():
+		return {"error": "Could not load compare_to image %s (%s)" % [ref_path, _error_name(load_err)]}
+	var cur_w: int = current.get_width()
+	var cur_h: int = current.get_height()
+	if ref.get_width() == cur_w and ref.get_height() == cur_h:
+		return _image_difference(current, ref, tolerance)
+	if grabbed.has("region") and not grabbed.has("resized_from"):
+		var region: Dictionary = grabbed["region"]
+		if ref.get_width() == int(grabbed.get("source_width", 0)) and ref.get_height() == int(grabbed.get("source_height", 0)) and int(region["width"]) == cur_w and int(region["height"]) == cur_h:
+			var cropped: Image = ref.get_region(Rect2i(int(region["x"]), int(region["y"]), cur_w, cur_h))
+			if cropped != null:
+				var diff: Dictionary = _image_difference(current, cropped, tolerance)
+				diff["reference_cropped"] = true
+				return diff
+	return {"error": "Image sizes differ (%dx%d vs reference %dx%d). Use the same region/resize settings for both screenshots." % [cur_w, cur_h, ref.get_width(), ref.get_height()]}
 
 
 ## 把输出文件路径归一成可写绝对路径，并按需创建缺失的父目录。
@@ -1039,6 +1226,24 @@ func _grab_viewport_image(grab: Dictionary) -> Dictionary:
 	var source_h: int = image.get_height()
 	if source_w <= 0 or source_h <= 0:
 		return {"ok": false, "error": "Failed to capture screenshot: viewport image is empty"}
+	var probe_out: Array = []
+	var probes_req: Variant = grab.get("probes", null)
+	if probes_req is Array:
+		for pv in (probes_req as Array):
+			if not (pv is Dictionary):
+				continue
+			var pd: Dictionary = pv
+			var px: int = int(pd.get("x", 0))
+			var py: int = int(pd.get("y", 0))
+			if px < 0 or py < 0 or px >= source_w or py >= source_h:
+				return {
+					"ok": false,
+					"error": "Probe (%d,%d) is outside the %dx%d viewport" % [px, py, source_w, source_h],
+					"viewport": {"width": source_w, "height": source_h},
+					"hint": "probes read the source viewport image before crop/resize; coordinates must be within the raw viewport size.",
+				}
+			var pc: Color = image.get_pixel(px, py)
+			probe_out.append({"x": px, "y": py, "rgba": [int(pc.r8), int(pc.g8), int(pc.b8), int(pc.a8)]})
 	var region_info: Dictionary = {}
 	if grab.has("region"):
 		var region: Dictionary = grab["region"]
@@ -1095,6 +1300,8 @@ func _grab_viewport_image(grab: Dictionary) -> Dictionary:
 	}
 	if not region_info.is_empty():
 		out["region"] = region_info
+	if not probe_out.is_empty():
+		out["probes"] = probe_out
 	if not resized_from.is_empty():
 		out["resized_from"] = resized_from
 	return out
@@ -1162,20 +1369,20 @@ func _await_rendered_frame() -> void:
 ## 因此无论帧率高低都恰好让游戏节点 _process 一次（暂停态也成立）。
 func _step_one_render_frame(tree: SceneTree) -> void:
 	await tree.process_frame
-	tree.paused = false
+	_freeze_start_step()
 	if DisplayServer.get_name() == "headless":
 		await tree.process_frame
 	else:
 		await RenderingServer.frame_post_draw
-	tree.paused = true
+	_freeze_finish_step(true)
 
 
 ## 精确推进一个物理帧（暂停态下仍会收到 physics_frame；解冻一整段物理 tick）。
 func _step_one_physics_frame(tree: SceneTree) -> void:
 	await tree.physics_frame
-	tree.paused = false
+	_freeze_start_step()
 	await tree.physics_frame
-	tree.paused = true
+	_freeze_finish_step(true)
 
 
 func _wait_ms(ms: float) -> void:
@@ -1404,11 +1611,153 @@ func _cmd_click(params: Dictionary) -> void:
 
 # --- Key Press ---
 ## @note key taps the key for one frame and auto-releases it (note: one-frame tap). To hold a key (walking, sprinting), use action + pressed instead of key. If a UI or _unhandled_input handler ignores an injected key, try route:"viewport" (Viewport.push_input instead of Input.parse_input_event) or send the matching action, e.g. {action:"ui_cancel", pressed:true}.
+## CHORD MODE (keys / actions / look): hold one or more keys and/or InputMap actions for hold_frames (1-600, default 1) and optionally move the mouse by a total look delta {x,y} spread across those frames — for FPS/first-person input. keys:["Shift","W"] (1-8) or actions:["move_forward"]; look_space:"screen" (default, screen pixels added to event.relative AND screen_relative) or "viewport". Everything is released automatically on the last frame; cannot be mixed with pressed/route. frame_type:"render" (default) or "physics". step:true advances a paused game deterministically and pauses again (requires/leaves the tree paused); when the tree is already paused and step is false the call is rejected. Keys/actions already held are rejected.
 func _cmd_key_press(params: Dictionary) -> void:
 	var action: String = params.get("action", "")
 	var key: String = params.get("key", "")
 	var pressed: bool = params.get("pressed", true)
 	var route: String = str(params.get("route", "input")).to_lower()
+	var keys_raw: Variant = params.get("keys", null)
+	var actions_raw: Variant = params.get("actions", null)
+	var hold_frames_raw: Variant = params.get("hold_frames", null)
+	var look_raw: Variant = params.get("look", null)
+	var look_space: String = str(params.get("look_space", "screen")).to_lower()
+	var step: bool = bool(params.get("step", false))
+	var frame_type: String = str(params.get("frame_type", "render")).to_lower()
+	var chord_mode: bool = params.has("keys") or params.has("actions") or params.has("hold_frames") or params.has("look") or params.has("look_space") or params.has("step") or params.has("frame_type")
+	if chord_mode:
+		if params.has("pressed") or params.has("route"):
+			_send_response({"error": "Chord mode (keys/actions/look/hold_frames) releases automatically; do not combine it with pressed or route"})
+			return
+		if params.has("key") and not params.has("keys") and key != "":
+			keys_raw = [key]
+		if params.has("action") and not params.has("actions") and action != "":
+			actions_raw = [action]
+		if frame_type != "render" and frame_type != "physics":
+			_send_response({"error": "frame_type must be render or physics", "accepted_values": ["render", "physics"]})
+			return
+		if look_space != "screen" and look_space != "viewport":
+			_send_response({"error": "look_space must be screen or viewport", "accepted_values": ["screen", "viewport"]})
+			return
+		var hold_frames: int = int(hold_frames_raw) if hold_frames_raw != null else 1
+		if hold_frames < 1 or hold_frames > 600:
+			_send_response({"error": "hold_frames must be 1..600"})
+			return
+		var key_names: Array = []
+		if keys_raw != null:
+			if not (keys_raw is Array):
+				_send_response({"error": "keys must be an array of key names, e.g. [\"Shift\",\"W\"]"})
+				return
+			if (keys_raw as Array).is_empty() or (keys_raw as Array).size() > 8:
+				_send_response({"error": "keys must have 1-8 entries"})
+				return
+			for kv in (keys_raw as Array):
+				if not (kv is String) or str(kv).strip_edges() == "":
+					_send_response({"error": "keys entries must be non-empty key names"})
+					return
+				key_names.append(str(kv))
+		var action_names: Array = []
+		if actions_raw != null:
+			if not (actions_raw is Array):
+				_send_response({"error": "actions must be an array of InputMap action names"})
+				return
+			if (actions_raw as Array).is_empty() or (actions_raw as Array).size() > 8:
+				_send_response({"error": "actions must have 1-8 entries"})
+				return
+			for av in (actions_raw as Array):
+				if not (av is String) or str(av).strip_edges() == "":
+					_send_response({"error": "actions entries must be non-empty action names"})
+					return
+				if not InputMap.has_action(str(av)):
+					_send_response({"error": "Unknown InputMap action: %s" % str(av)})
+					return
+				if action_names.has(str(av)):
+					_send_response({"error": "Repeated action: %s" % str(av)})
+					return
+				action_names.append(str(av))
+		var look_vec: Vector2 = Vector2.ZERO
+		if look_raw != null:
+			if not (look_raw is Dictionary) or not (look_raw as Dictionary).has("x") or not (look_raw as Dictionary).has("y"):
+				_send_response({"error": "look must be an object {x, y} (total movement in screen pixels or viewport units)"})
+				return
+			var ld: Dictionary = look_raw
+			look_vec = Vector2(float(ld["x"]), float(ld["y"]))
+			if absf(look_vec.x) > 100000.0 or absf(look_vec.y) > 100000.0:
+				_send_response({"error": "look x/y must be within -100000..100000"})
+				return
+		elif params.has("look_space"):
+			_send_response({"error": "look_space requires look"})
+			return
+		if key_names.is_empty() and action_names.is_empty() and look_raw == null:
+			_send_response({"error": "Provide keys, actions or look"})
+			return
+		var tree: SceneTree = get_tree()
+		if tree.paused and not step:
+			_send_response({"error": "Game paused. Use step:true for a held input step, or resume first."})
+			return
+		var ctx: Dictionary = {"keys": [], "actions": action_names, "held": [], "held_actions": [], "look": look_vec, "frames": hold_frames, "screen": look_space == "screen"}
+		for kn in key_names:
+			var code: int = _string_to_keycode(str(kn).to_upper())
+			if code == KEY_NONE:
+				_send_response({"error": "Unknown key: %s" % str(kn)})
+				return
+			if ctx["keys"].has(code):
+				_send_response({"error": "Repeated key: %s" % str(kn)})
+				return
+			ctx["keys"].append(code)
+		if not step:
+			if frame_type == "physics":
+				await tree.physics_frame
+			else:
+				await tree.process_frame
+			if tree.paused:
+				_send_response({"error": "Game paused before the input started"})
+				return
+		for code2 in ctx["keys"]:
+			if Input.is_key_pressed(int(code2)) or Input.is_physical_key_pressed(int(code2)):
+				_send_response({"error": "Key is already held: %s" % OS.get_keycode_string(int(code2))})
+				return
+		for an in action_names:
+			if Input.is_action_pressed(str(an)):
+				_send_response({"error": "Action is already held: %s" % str(an)})
+				return
+		Input.flush_buffered_events()
+		var completed: int = 0
+		var interrupted: bool = false
+		if step:
+			var was_paused: bool = tree.paused
+			var step_res: Dictionary = await _advance_game_frames(hold_frames, frame_type, true, func(idx: int):
+				_chord_tick(ctx, idx))
+			completed = int(step_res.get("frames", 0))
+			interrupted = bool(step_res.get("interrupted", false))
+			_chord_release(ctx)
+			var step_payload: Dictionary = {
+				"success": true, "keys": key_names, "actions": action_names, "frames": completed,
+				"requested_frames": hold_frames, "frame_type": frame_type, "released": true,
+				"interrupted": interrupted, "paused": tree.paused, "frozen": _freeze_active, "stepped": true,
+			}
+			if not was_paused:
+				step_payload["note"] = "step:true paused the tree and left it paused after the held input."
+			_send_response(step_payload)
+			return
+		for i in hold_frames:
+			_chord_tick(ctx, i)
+			if frame_type == "physics":
+				await tree.physics_frame
+			else:
+				await tree.process_frame
+			completed += 1
+			if tree.paused:
+				interrupted = true
+				break
+		_chord_release(ctx)
+		_send_response({
+			"success": true, "keys": key_names, "actions": action_names, "frames": completed,
+			"requested_frames": hold_frames, "frame_type": frame_type, "released": true,
+			"interrupted": interrupted, "paused": tree.paused, "frozen": _freeze_active,
+		})
+		return
+
 	if route != "input" and route != "viewport":
 		_send_response({"error": "Unknown route: %s" % route, "accepted_keys": ["input", "viewport"]})
 		return
@@ -1472,6 +1821,59 @@ func _push_key_event(event: InputEventKey, route: String) -> void:
 		Input.parse_input_event(event)
 
 
+func _chord_key_event(ctx: Dictionary, code: int, down: bool) -> void:
+	var held: Array = ctx["held"]
+	if down:
+		held.append(code)
+	else:
+		held.erase(code)
+	var event: InputEventKey = InputEventKey.new()
+	event.keycode = code as Key
+	event.physical_keycode = code as Key
+	event.pressed = down
+	event.shift_pressed = held.has(KEY_SHIFT)
+	event.ctrl_pressed = held.has(KEY_CTRL)
+	event.alt_pressed = held.has(KEY_ALT)
+	event.meta_pressed = held.has(KEY_META)
+	Input.parse_input_event(event)
+
+
+func _chord_mouse_motion(viewport: Viewport, point: Vector2, delta: Vector2, screen: bool) -> void:
+	var event: InputEventMouseMotion = InputEventMouseMotion.new()
+	var xform: Transform2D = viewport.get_final_transform()
+	event.position = xform * point
+	event.global_position = event.position
+	event.relative = delta if screen else xform.basis_xform(delta)
+	event.screen_relative = event.relative
+	Input.parse_input_event(event)
+
+
+func _chord_tick(ctx: Dictionary, index: int) -> void:
+	if index == 0:
+		for code in ctx["keys"]:
+			_chord_key_event(ctx, int(code), true)
+		for action in ctx["actions"]:
+			Input.action_press(str(action))
+			(ctx["held_actions"] as Array).append(str(action))
+	var look_vec: Vector2 = ctx["look"]
+	if not look_vec.is_zero_approx():
+		var viewport: Viewport = get_viewport()
+		var center: Vector2 = viewport.get_visible_rect().get_center()
+		_chord_mouse_motion(viewport, center, look_vec / float(ctx["frames"]), bool(ctx["screen"]))
+	Input.flush_buffered_events()
+
+
+func _chord_release(ctx: Dictionary) -> void:
+	var held: Array = ctx["held"]
+	for i in range(held.size() - 1, -1, -1):
+		_chord_key_event(ctx, int(held[i]), false)
+	for action in ctx["held_actions"]:
+		if InputMap.has_action(str(action)):
+			Input.action_release(str(action))
+	(ctx["held_actions"] as Array).clear()
+	Input.flush_buffered_events()
+
+
 # --- Mouse Move ---
 func _cmd_mouse_move(params: Dictionary) -> void:
 	var x: float = float(params.get("x", 0))
@@ -1483,6 +1885,7 @@ func _cmd_mouse_move(params: Dictionary) -> void:
 	event.position = Vector2(x, y)
 	event.global_position = Vector2(x, y)
 	event.relative = Vector2(relative_x, relative_y)
+	event.screen_relative = event.relative
 	Input.parse_input_event(event)
 
 	_send_response({"success": true, "position": {"x": x, "y": y}})
@@ -1523,7 +1926,8 @@ func _collect_ui_elements(node: Node, elements: Array) -> void:
 
 
 # --- Get Scene Tree ---
-## @note Optional filters: root_path (absolute node path from /root, default /root), max_depth (0 = root only; omit or -1 = unlimited), type_filter (class name or array of names; matches subclasses via is_class, e.g. "Control" includes Button), name_filter (case-insensitive substring; * and ? are wildcards), summary:true returns only structural stats {total_nodes, matched_nodes, max_depth_reached, by_type} instead of the tree, changes_only:true returns flat {changes:{added, removed, type_changed}} lists of {path, type} diffed against the previous get_scene_tree call for the same root_path (first call is the baseline: baseline:true and every node is listed under added) instead of the tree. With type_filter/name_filter, ancestors of matching nodes are kept and branches without a match are pruned; nodes cut off by max_depth carry children_truncated:<n>.
+## @note Optional filters: root_path (absolute node path from /root, default /root), max_depth (0 = root only; omit or -1 = unlimited in tree mode, default 8 in compact mode), type_filter (class name or array of names; matches subclasses via is_class, e.g. "Control" includes Button), name_filter (case-insensitive substring; * and ? are wildcards), summary:true returns only structural stats {total_nodes, matched_nodes, max_depth_reached, by_type} instead of the tree, changes_only:true returns flat {changes:{added, removed, type_changed}} lists of {path, type} diffed against the previous get_scene_tree call for the same root_path (first call is the baseline: baseline:true and every node is listed under added) instead of the tree. With type_filter/name_filter, ancestors of matching nodes are kept and branches without a match are pruned; nodes cut off by max_depth carry children_truncated:<n>.
+## COMPACT MODE (any of format/properties/group/path/limit/offset/snapshot/compare_to/diff_limit/name/type is present): returns paged rows instead of a nested tree: columns ["path","type", ...properties], rows[[path,type,prop values...]], limit (default 60, max 500), offset, truncated, next_offset. Filters: name (wildcard), type (is_class), group (is_in_group), path (wildcard over full path), plus type_filter/name_filter. properties (max 12) shows small values: strings cut at 180, arrays/dicts as "<Type N>", nodes as path, resources as path/class. format:"objects" maps rows into objects; format:"summary" replaces rows with {total, by_type}. snapshot:"name" stores a complete filtered page (max 8, oldest evicted); compare_to:"name" with identical filters returns diff:{counts, added, removed, changed:[{path, changes:{column:[old,new]}}], truncated} (diff_limit default 12) instead of rows.
 func _cmd_get_scene_tree(params: Dictionary) -> void:
 	var root_path: String = str(params.get("root_path", "/root"))
 	var max_depth_raw: int = int(params.get("max_depth", -1))
@@ -1532,12 +1936,179 @@ func _cmd_get_scene_tree(params: Dictionary) -> void:
 	var name_filter: String = str(params.get("name_filter", ""))
 	var changes_only: bool = bool(params.get("changes_only", false))
 	var summary: bool = bool(params.get("summary", false))
+	var compact_props_raw: Variant = params.get("properties", null)
+	var compact_group: String = str(params.get("group", ""))
+	var compact_path: String = str(params.get("path", ""))
+	var compact_format: String = str(params.get("format", "")).to_lower()
+	var compact_limit_raw: Variant = params.get("limit", null)
+	var compact_offset_raw: Variant = params.get("offset", null)
+	var compact_snapshot: String = str(params.get("snapshot", ""))
+	var compact_compare_to: String = str(params.get("compare_to", ""))
+	var compact_diff_limit_raw: Variant = params.get("diff_limit", null)
+	var compact_name: String = str(params.get("name", ""))
+	var compact_type: String = str(params.get("type", ""))
+	var compact_mode: bool = params.has("format") or params.has("properties") or params.has("group") or params.has("path") or params.has("limit") or params.has("offset") or params.has("snapshot") or params.has("compare_to") or params.has("diff_limit") or params.has("name") or params.has("type")
 	if not root_path.begins_with("/"):
 		_send_response({"error": "root_path must be an absolute node path from /root, got: %s" % root_path, "hint": "Examples: /root (whole tree), /root/Main, /root/Main/Player."})
 		return
 	var root: Node = get_tree().root.get_node_or_null(root_path)
 	if root == null:
 		_send_response({"error": "root_path not found: %s" % root_path, "hint": "Use an absolute path from /root (e.g. /root or /root/Main). Call get_scene_tree with no arguments to see the whole tree."})
+		return
+	if compact_mode:
+		if compact_format == "":
+			compact_format = "compact"
+		if compact_format != "compact" and compact_format != "objects" and compact_format != "summary":
+			_send_response({"error": "format must be compact, objects or summary", "accepted_values": ["compact", "objects", "summary"]})
+			return
+		var props: Array = []
+		if compact_props_raw != null:
+			if not (compact_props_raw is Array):
+				_send_response({"error": "properties must be an array of property names (max 12)"})
+				return
+			if (compact_props_raw as Array).size() > 12:
+				_send_response({"error": "properties has too many entries (max 12)"})
+				return
+			for pv in (compact_props_raw as Array):
+				if not (pv is String) or str(pv).strip_edges() == "":
+					_send_response({"error": "properties entries must be non-empty property names"})
+					return
+				var pname: String = str(pv)
+				if pname == "path" or pname == "type" or pname == "__proto__" or pname == "constructor" or pname == "prototype":
+					_send_response({"error": "Reserved scene column in properties: %s" % pname})
+					return
+				if props.has(pname):
+					_send_response({"error": "Repeated property: %s" % pname})
+					return
+				props.append(pname)
+		var compact_limit: int = int(compact_limit_raw) if compact_limit_raw != null else 60
+		var compact_offset: int = int(compact_offset_raw) if compact_offset_raw != null else 0
+		var compact_diff_limit: int = int(compact_diff_limit_raw) if compact_diff_limit_raw != null else 12
+		if compact_limit < 1 or compact_limit > 500:
+			_send_response({"error": "limit must be 1..500"})
+			return
+		if compact_offset < 0 or compact_offset > 50000:
+			_send_response({"error": "offset must be 0..50000"})
+			return
+		if compact_diff_limit < 1 or compact_diff_limit > 40:
+			_send_response({"error": "diff_limit must be 1..40"})
+			return
+		if compact_snapshot.length() > 96 or compact_compare_to.length() > 96:
+			_send_response({"error": "snapshot/compare_to names must be at most 96 characters"})
+			return
+		if compact_compare_to != "" and not _tree_named_snapshots.has(compact_compare_to):
+			_send_response({"error": "Unknown scene snapshot: %s" % compact_compare_to, "available_snapshots": _tree_named_snapshots.keys()})
+			return
+		var depth: int = max_depth_raw if (params.has("max_depth") and max_depth_raw >= 0) else 8
+		depth = clampi(depth, 0, 128)
+		var matcher: Dictionary = _make_tree_matcher(type_raw, name_filter)
+		var columns: Array = ["path", "type"]
+		columns.append_array(props)
+		var rows: Array = []
+		var matches: int = 0
+		var visited: int = 0
+		var more: bool = false
+		var size_bytes: int = 0
+		var work: Array = [[root, 0]]
+		var name_regex: RegEx = null
+		if compact_name != "" and (compact_name.contains("*") or compact_name.contains("?")):
+			name_regex = RegEx.create_from_string("(?i)^" + _glob_to_regex(compact_name) + "$")
+		while not work.is_empty():
+			if visited >= 50000:
+				more = true
+				break
+			var cur_item: Array = work.pop_back()
+			var node: Node = cur_item[0]
+			var level: int = int(cur_item[1])
+			visited += 1
+			if level < depth:
+				for i in range(node.get_child_count() - 1, -1, -1):
+					work.append([node.get_child(i), level + 1])
+			if matcher.get("active", false) and not _tree_node_matches(node, matcher):
+				continue
+			if compact_name != "":
+				if name_regex != null:
+					if name_regex.search(str(node.name)) == null:
+						continue
+				elif not str(node.name).matchn(compact_name):
+					continue
+			if compact_type != "" and not node.is_class(compact_type):
+				continue
+			if compact_group != "" and not node.is_in_group(compact_group):
+				continue
+			var node_path_str: String = str(node.get_path())
+			if compact_path != "" and not node_path_str.matchn(compact_path):
+				continue
+			matches += 1
+			if matches <= compact_offset:
+				continue
+			if rows.size() >= compact_limit:
+				more = true
+				break
+			var row: Array = [node_path_str, node.get_class()]
+			for prop in props:
+				row.append(_tree_small_value(node, str(prop)))
+			var weight: int = JSON.stringify(row).length()
+			if size_bytes + weight > 36000 and not rows.is_empty():
+				more = true
+				matches -= 1
+				break
+			rows.append(row)
+			size_bytes += weight
+		var result: Dictionary = {
+			"success": true, "root_path": str(root.get_path()), "columns": columns, "rows": rows,
+			"count": rows.size(), "visited": visited, "truncated": more, "max_depth": depth,
+		}
+		if compact_offset > 0:
+			result["offset"] = compact_offset
+		if more:
+			result["next_offset"] = compact_offset + rows.size()
+			if visited >= 50000:
+				result["note"] = "Visit cap reached. Select a smaller subtree."
+		# snapshot/diff（在 rows 被替换/删除前处理）
+		if compact_snapshot != "" or compact_compare_to != "":
+			if more or compact_offset != 0:
+				_send_response({"success": false, "error": "Incomplete tree page. Narrow the subtree or raise limit before snapshot/diff."})
+				return
+			var snap_key: String = JSON.stringify([root_path, depth, compact_name, compact_type, compact_group, compact_path, type_raw, name_filter, columns])
+			if compact_compare_to != "":
+				var saved_snap: Dictionary = _tree_named_snapshots.get(compact_compare_to, {})
+				if str(saved_snap.get("key", "")) != snap_key:
+					_send_response({"success": false, "error": "Use the same project, filters, root, depth and properties as the saved snapshot."})
+					return
+				result["diff"] = _tree_diff_rows(saved_snap.get("rows", []), rows, columns, compact_diff_limit)
+				result.erase("rows")
+			if compact_snapshot != "":
+				_tree_named_snapshots.erase(compact_snapshot)
+				_tree_named_snapshots[compact_snapshot] = {"key": snap_key, "rows": rows.duplicate(true)}
+				if _tree_named_snapshots.size() > 8:
+					var oldest: Variant = _tree_named_snapshots.keys()[0]
+					_tree_named_snapshots.erase(oldest)
+				result["snapshot"] = compact_snapshot
+		if compact_format == "objects" and result.has("rows"):
+			var nodes_out: Array = []
+			for row2 in (result["rows"] as Array):
+				var obj: Dictionary = {}
+				for ci in columns.size():
+					obj[str(columns[ci])] = row2[ci] if ci < (row2 as Array).size() else null
+				nodes_out.append(obj)
+			result["nodes"] = nodes_out
+			result.erase("rows")
+		elif compact_format == "summary":
+			var by_type: Dictionary = {}
+			var by_type_names: Array = []
+			for row3 in (result["rows"] as Array):
+				var tname: String = str(row3[1])
+				if not by_type.has(tname):
+					by_type_names.append(tname)
+				by_type[tname] = int(by_type.get(tname, 0)) + 1
+			by_type_names.sort()
+			var sorted_counts: Dictionary = {}
+			for tn in by_type_names:
+				sorted_counts[tn] = by_type[tn]
+			result["summary"] = {"total": (result["rows"] as Array).size(), "by_type": sorted_counts}
+			result.erase("rows")
+		_send_response(result)
 		return
 	var matcher: Dictionary = _make_tree_matcher(type_raw, name_filter)
 	if changes_only:
@@ -1764,6 +2335,61 @@ func _build_filtered_tree(node: Node, depth: int, max_depth: int, matcher: Dicti
 	return info
 
 
+func _tree_small_value(node: Node, prop: String) -> Variant:
+	if not (prop in node):
+		return null
+	var value: Variant = node.get(prop)
+	if value is Object:
+		if value is Node:
+			var n: Node = value
+			if is_instance_valid(n) and n.is_inside_tree():
+				return str(n.get_path())
+			return n.get_class() if is_instance_valid(n) else null
+		if value is Resource:
+			var r: Resource = value
+			return r.resource_path if r.resource_path != "" else r.get_class()
+		return value.get_class()
+	if value is String or value is StringName:
+		return str(value).left(180)
+	if value is Dictionary or value is Array or typeof(value) >= TYPE_PACKED_BYTE_ARRAY:
+		return "<%s %d>" % [type_string(typeof(value)), value.size()]
+	return _variant_to_json(value)
+
+
+func _tree_diff_rows(before_rows: Array, current_rows: Array, columns: Array, limit: int) -> Dictionary:
+	var old_map: Dictionary = {}
+	for row in before_rows:
+		old_map[str(row[0])] = row
+	var added: Array = []
+	var removed: Array = []
+	var changed: Array = []
+	for row in current_rows:
+		var p: String = str(row[0])
+		if not old_map.has(p):
+			added.append(row)
+			continue
+		var prev: Array = old_map[p]
+		old_map.erase(p)
+		var ch: Dictionary = {}
+		for ci in range(1, columns.size()):
+			var a: Variant = prev[ci] if ci < prev.size() else null
+			var b: Variant = row[ci] if ci < row.size() else null
+			if JSON.stringify(a) != JSON.stringify(b):
+				ch[str(columns[ci])] = [a, b]
+		if not ch.is_empty():
+			changed.append({"path": p, "changes": ch})
+	for p2 in old_map.keys():
+		removed.append(str(p2))
+	var total: int = added.size() + removed.size() + changed.size()
+	return {
+		"counts": {"added": added.size(), "removed": removed.size(), "changed": changed.size()},
+		"added": added.slice(0, limit),
+		"removed": removed.slice(0, limit),
+		"changed": changed.slice(0, limit),
+		"truncated": total > 0 and (added.size() > limit or removed.size() > limit or changed.size() > limit),
+	}
+
+
 # --- Key String to Keycode ---
 func _init_key_map() -> void:
 	_key_map = {
@@ -1802,39 +2428,33 @@ func _string_to_keycode(key_str: String) -> int:
 
 
 # --- Eval: Execute arbitrary GDScript at runtime ---
-## @note Code is wrapped in `func _run():` — write `return <expr>` to get a value; a bare expression only yields null. Dictionary keys must be quoted: return {"need": 1}, not {need: 1}. Do not use `:=` on a Variant (dict.get(), array[i]): write `var x: Variant = ...` or plain `=`. Variables declared inside if/for/while are block-scoped. `$Path` and `self` refer to the detached eval Node, not your scene: use get_tree().root.get_node("/root/..."). Runtime errors do not raise into eval; their backtrace appears in godot_get_debug_output (the plugin also attaches runtime_error when it captures it). Do not queue_free() a node while its _input/_process callback is still running — use call_deferred("queue_free") or free it afterward.
+## @note Code is wrapped in `func _run():` — write `return <expr>` to get a value; a bare expression only yields null. Dictionary keys must be quoted: return {"need": 1}, not {need: 1}. Do not use `:=` on a Variant (dict.get(), array[i]): write `var x: Variant = ...` or plain `=`. Variables declared inside if/for/while are block-scoped. Space-only indentation is normalized to tabs automatically; genuinely mixed space+tab indentation is rejected. `$Path` and `self` refer to the detached eval Node, not your scene: use get_tree().root.get_node("/root/..."). Runtime errors do not raise into eval; their backtrace appears in godot_get_debug_output (the plugin also attaches runtime_error when it captures it). Do not queue_free() a node while its _input/_process callback is still running — use call_deferred("queue_free") or free it afterward.
 func _cmd_eval(params: Dictionary) -> void:
 	if _local_debugger:
 		_send_response({"error": EVAL_DEBUGGER_REFUSAL, "diagnosis": "debugger-trap", "next": "run the code with godot_run_headless --script, or restart the instance without debug:true"})
 		return
-	var code: String = params.get("code", "")
+	var code: String = str(params.get("code", ""))
 	if code.is_empty():
 		_send_response({"error": "No code provided"})
 		return
 
-	# Wrap user code in a function so we can capture the return value
-	var script_source: String = """extends Node
-
-func execute():
-	var __result = null
-	__result = await _run()
-	return __result
-
-func _run():
-%s
-""" % [_indent_code(code)]
-
-	var script: GDScript = GDScript.new()
-	script.source_code = script_source
-	var err: int = script.reload()
-	if err != OK:
+	# 包装壳固定用 tab 缩进；用户片段由 _indent_code 归一化缩进后接在 func _run(): 下。
+	var script_source: String = "extends Node\n\nfunc execute():\n\tvar __result = null\n\t__result = await _run()\n\treturn __result\n\nfunc _run():\n" + _indent_code(code) + "\n"
+	var slot: Dictionary = _eval_slot_for(script_source)
+	if slot.is_empty():
+		_send_response({"error": "All eval slots in use. Wait a frame, or release stored script references."})
+		return
+	var err: int = int(slot.get("error", 1))
+	if not bool(slot.get("compiled", false)):
 		# 只回一个错误码等于没说：ERR_PARSE_ERROR (43) 不指位置。Godot 也没有
 		# 暴露 parse 消息的 API（get_error_line 在 4.x 上不存在），所以把包装后的
 		# 源码、用户代码起始行和最常见的坑按序给出；插件还会把引擎原话附上。
 		var start_line: int = _eval_user_start_line(script_source)
 		var causes: PackedStringArray = PackedStringArray()
 		if _mixed_indent(code):
-			causes.append("mixed indentation: your snippet uses both tabs and spaces — use tabs only")
+			causes.append("mixed indentation: your snippet mixes tabs and spaces in code indentation — use one style (spaces-only is normalized automatically)")
+		else:
+			causes.append("indentation/line break: continuation lines of a multi-line string or bracket must keep their original indentation")
 		causes.append("dictionary keys must be quoted: write {\"need\": value}, not {need: value} (unquoted keys are parsed as identifiers)")
 		causes.append("do not use := when the right side is a Variant (dict.get(), array[i], a bare name from get_node()); write `var x: Variant = ...` or plain `var x = ...`")
 		causes.append("variables declared inside if / for / while are block-scoped and invisible after the block; declare them before the block")
@@ -1856,7 +2476,7 @@ func _run():
 		return
 
 	var temp_node: Node = Node.new()
-	temp_node.set_script(script)
+	temp_node.set_script(slot["script"])
 	# Allow eval to work even when game is paused
 	temp_node.process_mode = Node.PROCESS_MODE_ALWAYS
 	add_child(temp_node)
@@ -1865,7 +2485,8 @@ func _run():
 	if temp_node.has_method("execute"):
 		result = await temp_node.execute()
 
-	temp_node.queue_free()
+	if is_instance_valid(temp_node):
+		temp_node.queue_free()
 	var payload: Dictionary = {"success": true, "result": _variant_to_json(result)}
 	if result == null:
 		# 静默的 null 最误导：分不清「本来就算出 null」和「运行时报错被吞了」。
@@ -1882,22 +2503,104 @@ func _eval_user_start_line(source: String) -> int:
 	return 0
 
 
-## 用户片段是否带空格缩进。包装时每行都会加一个 tab（见 _indent_code），所以
-## 只要片段里有一行以空格开头，就必然变成 tab + 空格混用——GDScript 不允许，
-## 这是 eval 最常见的编译失败原因（贴进来的 Python 风格代码就是这样）。
+## 编译槽复用：GDScript.new() + reload() 每次新建会在部分引擎构建上累计脚本
+## 引用；这里复用编译槽，每次执行仍新建独立 Node（不复用执行态）。最多 96 槽。
+func _eval_slot_references(slot: Dictionary) -> int:
+	var script: GDScript = slot["script"]
+	return script.get_reference_count()
+
+
+func _eval_compile_slot(slot: Dictionary, source: String) -> void:
+	var script: GDScript = slot["script"]
+	script.source_code = source
+	slot["source"] = source
+	slot["error"] = script.reload()
+	slot["compiled"] = int(slot["error"]) == OK
+
+
+func _eval_slot_for(source: String) -> Dictionary:
+	var idle: Dictionary = {}
+	for slot in _eval_pool:
+		if str(slot.get("source", "")) == source and bool(slot.get("compiled", false)):
+			return slot
+		if idle.is_empty() and _eval_slot_references(slot) <= int(slot.get("baseline", 0)):
+			idle = slot
+	if idle.is_empty():
+		if _eval_pool.size() >= EVAL_MAX_SLOTS:
+			return {}
+		idle = {"script": GDScript.new(), "baseline": 0, "compiled": false, "source": "", "error": OK}
+		_eval_pool.append(idle)
+	_eval_compile_slot(idle, source)
+	idle["baseline"] = _eval_slot_references(idle)
+	return idle
+
+
+## 跟踪跨行字符串引号状态：续行里绝不能插入包装缩进（否则会改写字符串字面量）。
+func _eval_scan_quote(line: String, quote: String) -> String:
+	var i: int = 0
+	while i < line.length():
+		var c: String = line[i]
+		if quote != "":
+			if c == "\\":
+				i += 2
+				continue
+			if c == quote[0] and line.substr(i, quote.length()) == quote:
+				i += quote.length()
+				quote = ""
+				continue
+		elif c == "#":
+			break
+		elif c == "'" or c == "\"":
+			var triple: String = c.repeat(3)
+			quote = triple if line.substr(i, 3) == triple else c
+			i += quote.length()
+			continue
+		i += 1
+	return quote
+
+
+## 缩进归一化：把真实代码行的缩进映射到有序层级并统一成 tab；纯空格缩进可用，
+## 真正混用空格和 tab 会标记 mixed（编译仍失败，并在 hint 里指出来）。
+func _eval_normalize_indent(code: String) -> Dictionary:
+	var lines: Array = code.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+	var indent_lines: Dictionary = {}
+	var widths: Dictionary = {0: 0}
+	var quote: String = ""
+	var spaces: bool = false
+	var tabs: bool = false
+	for i in lines.size():
+		var line: String = lines[i]
+		if quote == "":
+			var n: int = 0
+			while n < line.length() and (line[n] == " " or line[n] == "\t"):
+				n += 1
+			if n < line.length() and line[n] != "#":
+				indent_lines[i] = n
+				widths[n] = 0
+				var indent: String = line.left(n)
+				spaces = spaces or " " in indent
+				tabs = tabs or "\t" in indent
+		quote = _eval_scan_quote(line, quote)
+	var order: Array = widths.keys()
+	order.sort()
+	for level in order.size():
+		widths[order[level]] = level
+	for i in indent_lines:
+		var n2: int = int(indent_lines[i])
+		if spaces and not tabs:
+			lines[i] = "\t".repeat(1 + int(widths[n2])) + str(lines[i]).substr(n2)
+		else:
+			lines[i] = "\t" + str(lines[i])
+	return {"source": "\n".join(PackedStringArray(lines)) + "\n", "mixed": spaces and tabs}
+
+
+## 用户片段是否真正混用空格与 tab 缩进（纯空格现在会被归一化，不再算混用）。
 func _mixed_indent(code: String) -> bool:
-	for line in code.split("\n"):
-		if line.begins_with(" "):
-			return true
-	return false
+	return bool(_eval_normalize_indent(code).get("mixed", false))
 
 
 func _indent_code(code: String) -> String:
-	var lines: PackedStringArray = code.split("\n")
-	var indented: String = ""
-	for line in lines:
-		indented += "\t" + line + "\n"
-	return indented
+	return str(_eval_normalize_indent(code).get("source", ""))
 
 
 # --- Property helpers ---
@@ -4676,11 +5379,26 @@ func _cmd_list_signals(params: Dictionary) -> void:
 	_send_response({"success": true, "node_path": node_path, "signals": signals})
 
 
-## @note Two-step: this call registers a listener and returns {pending, token}; send whatever triggers the signal, then poll with await_signal_poll. It does not block.
+## @note Two-step: this call registers a listener and returns {pending, token}; send whatever triggers the signal, then poll with await_signal_poll. It does not block. Optional pause_on_emit:true pauses the tree the moment the signal fires (before any poll), so step_frames/capture_sequence can freeze that exact frame; add freeze:{root_path:...} (or node_paths/particles/tweens, requires pause_on_emit) to also mask PROCESS_MODE_ALWAYS/WHEN_PAUSED nodes. Poll returns freeze:{success, overrides, ...} with the pause result; release with pause_game action:"resume".
 func _cmd_await_signal(params: Dictionary) -> void:
 	var node_path: String = params.get("node_path", "")
 	var signal_name: String = params.get("signal_name", "")
 	var timeout: float = float(params.get("timeout", 10))
+	var pause_on_emit: bool = bool(params.get("pause_on_emit", false))
+	var freeze_raw: Variant = params.get("freeze", null)
+	if freeze_raw != null:
+		if not pause_on_emit or not (freeze_raw is Dictionary):
+			_send_response({"error": "Use pause_on_emit:true and a valid freeze scope object"})
+			return
+		var fcfg: Dictionary = freeze_raw
+		if _freeze_active:
+			_send_response({"error": "A freeze is already active"})
+			return
+		if not fcfg.is_empty():
+			var fr_reason: String = _freeze_validate(fcfg)
+			if fr_reason != "":
+				_send_response({"error": fr_reason})
+				return
 	var node: Node = get_tree().root.get_node_or_null(node_path)
 	if node == null:
 		_send_response({"error": "Node not found: %s" % node_path})
@@ -4698,12 +5416,14 @@ func _cmd_await_signal(params: Dictionary) -> void:
 		"done": false,
 		"received": false,
 		"args": [],
+		"pause_on_emit": pause_on_emit,
 	}
 	# 回调必须**接受任意个实参**：用 `func()`（arity 0）连接带参信号时，
 	# Godot 在 emit 期按实参个数匹配不到可调用体，回调整体不执行——而且
 	# 这个错误在 emit 期被吞掉，表现只是 poll 永远 pending，极难排查。
 	# 给形参默认值即可吃掉 0..4 个实参（超过 4 个的信号会触发但只带回前 4 个）。
 	# 注：GDScript 的 lambda 不支持 `func(...args)` 可变参数，只能这样写。
+	var freeze_cfg: Dictionary = freeze_raw if freeze_raw is Dictionary else {}
 	var cb: Callable = func(_a = null, _b = null, _c = null, _d = null):
 		waiter["done"] = true
 		waiter["received"] = true
@@ -4713,6 +5433,15 @@ func _cmd_await_signal(params: Dictionary) -> void:
 		while raw.size() > 0 and raw[raw.size() - 1] == null:
 			raw.pop_back()
 		waiter["args"] = raw
+		_profile_record_event("signal", signal_name)
+		if pause_on_emit:
+			if not freeze_cfg.is_empty() and not _freeze_active:
+				var fres: Dictionary = _freeze_begin(freeze_cfg)
+				waiter["freeze"] = fres
+				if fres.has("error"):
+					get_tree().paused = true
+			else:
+				get_tree().paused = true
 	node.connect(signal_name, cb, CONNECT_ONE_SHOT)
 	waiter["cb"] = cb
 	_signal_waiters[token] = waiter
@@ -4722,6 +5451,7 @@ func _cmd_await_signal(params: Dictionary) -> void:
 		"pending": true,
 		"token": token,
 		"timeout": timeout,
+		"pause_on_emit": pause_on_emit,
 	})
 
 
@@ -4745,8 +5475,14 @@ func _cmd_await_signal_poll(params: Dictionary) -> void:
 		var json_args: Array = []
 		for one in waiter.get("args", []):
 			json_args.append(_variant_to_json(one))
+		var poll_payload: Dictionary = {"success": true, "pending": false, "received": received, "signal_name": sname, "args": json_args}
+		if waiter.has("freeze"):
+			poll_payload["freeze"] = waiter["freeze"]
+			if waiter["freeze"] is Dictionary and (waiter["freeze"] as Dictionary).has("error"):
+				poll_payload["success"] = false
+				poll_payload["error"] = (waiter["freeze"] as Dictionary)["error"]
 		_finish_waiter(token, waiter)
-		_send_response({"success": true, "pending": false, "received": received, "signal_name": sname, "args": json_args})
+		_send_response(poll_payload)
 		return
 	if now >= float(waiter["deadline"]):
 		var sname2: String = waiter["signal_name"]
@@ -6761,23 +7497,368 @@ func _do_quit(graceful: bool, delay_frames: int, fallback_frames: int, exit_code
 
 
 # --- Pause game (alias with readable name) ---
-## @note Freeze or resume the SceneTree (paused defaults true). The interaction server keeps answering while paused; use step_frames for deterministic frames, or capture_sequence / record_video / run_sequence capture_frames which auto-step while paused.
+## @note Freeze or resume the SceneTree. paused:true/false still works; or pass action:"pause"|"resume". action:"inspect" lists nodes that still process while paused (PROCESS_MODE_ALWAYS/WHEN_PAUSED) with their callbacks and systems; optional watch:[{node_path, property}] over observe_frames records before/after values. action:"freeze" pauses globally AND temporarily masks ALWAYS/WHEN_PAUSED nodes inside root_path (or node_paths [...]); particles:true holds GPU particle speed_scale; tweens:true requires explicit root_path:"/root" and pauses scene tweens. step_frames/capture_sequence temporarily restore the original modes, then re-freeze. action:"thaw" restores the pause state from before freeze; action:"resume" releases freeze and unpauses. step_frames is the deterministic way to advance while paused.
 func _cmd_pause_game(params: Dictionary) -> void:
 	var paused: bool = bool(params.get("paused", true))
-	get_tree().paused = paused
-	_send_response({
-		"success": true,
-		"paused": paused,
-		"note": "Tree paused. The interaction server keeps answering; step_frames advances exact frames, pause_game(paused:false) resumes." if paused else "Tree resumed.",
-	})
+	var action: String = str(params.get("action", "")).to_lower()
+	var scope: Dictionary = {
+		"root_path": params.get("root_path", null),
+		"node_paths": params.get("node_paths", null),
+		"particles": bool(params.get("particles", false)),
+		"tweens": bool(params.get("tweens", false)),
+	}
+	var limit: int = clampi(int(params.get("limit", 12)), 1, 80)
+	var watch_raw: Variant = params.get("watch", null)
+	var observe_frames: int = clampi(int(params.get("observe_frames", 1)), 1, 300)
+	if action == "":
+		action = "pause" if paused else "resume"
+	if action != "pause" and action != "resume" and action != "inspect" and action != "freeze" and action != "thaw":
+		_send_response({"error": "Unknown pause_game action: %s" % action, "actions": ["pause", "resume", "inspect", "freeze", "thaw"]})
+		return
+	if params.has("action") and params.has("paused"):
+		_send_response({"error": "Choose pause_game paused:true/false or action, not both"})
+		return
+	if params.has("node_paths") and params.has("root_path") and params.get("node_paths") != null and params.get("root_path") != null:
+		_send_response({"error": "Select root_path or node_paths, not both"})
+		return
+	var tree: SceneTree = get_tree()
+	match action:
+		"inspect":
+			var result: Dictionary = _freeze_inspect(scope, limit)
+			if not result.has("error") and watch_raw != null:
+				if not (watch_raw is Array) or (watch_raw as Array).is_empty():
+					result = {"error": "watch must be a non-empty array of {node_path, property}"}
+				elif (watch_raw as Array).size() > 24:
+					result = {"error": "watch has too many entries (max 24)"}
+				else:
+					var wres: Dictionary = await _freeze_watch_rows(watch_raw, observe_frames)
+					if wres.has("error"):
+						result = {"error": wres["error"]}
+					else:
+						result["watch"] = wres["rows"]
+						result["observed_frames"] = wres["observed_frames"]
+			_send_response(result)
+		"freeze":
+			var fres: Dictionary = _freeze_begin(scope)
+			if fres.has("error"):
+				fres = {"success": false, "action": "freeze", "error": fres["error"], "paused": tree.paused, "frozen": _freeze_active}
+			else:
+				fres["action"] = "freeze"
+			_send_response(fres)
+		"thaw":
+			var tres: Dictionary = _freeze_release(true)
+			tres["action"] = "thaw"
+			_send_response(tres)
+		"resume":
+			var rres: Dictionary
+			if _freeze_active:
+				rres = _freeze_release(false)
+			else:
+				tree.paused = false
+				rres = {"success": true, "paused": false, "frozen": false}
+			rres["action"] = "resume"
+			_send_response(rres)
+		"pause":
+			tree.paused = true
+			_send_response({"success": true, "action": "pause", "paused": true, "frozen": _freeze_active, "note": "Tree paused. The interaction server keeps answering; step_frames advances exact frames, pause_game(paused:false) resumes."})
+
+
+# --- 深度冻结 helpers（pause_game action:freeze） ---
+func _freeze_owned(node: Node) -> bool:
+	return node == self or is_ancestor_of(node)
+
+
+func _freeze_select(p: Dictionary) -> Array:
+	var tree: SceneTree = get_tree()
+	var targets: Array = []
+	var paths: Array = []
+	if p.get("node_paths", null) is Array:
+		paths = p.get("node_paths")
+	elif p.get("root_path", null) != null and str(p.get("root_path", "")) != "":
+		paths = [str(p.get("root_path"))]
+	else:
+		var paths_none: Array = [""]
+		paths = paths_none
+	for raw_path in paths:
+		var path: String = str(raw_path)
+		var node: Node = tree.current_scene if path == "" else tree.root.get_node_or_null(path)
+		if node == null or _freeze_owned(node):
+			return []
+		if not targets.has(node):
+			targets.append(node)
+	return targets
+
+
+func _freeze_nodes(roots: Array) -> Array:
+	var todo: Array = roots.duplicate()
+	var seen: Dictionary = {}
+	var result: Array = []
+	var tree: SceneTree = get_tree()
+	while not todo.is_empty() and result.size() <= 50000:
+		var node: Node = todo.pop_back()
+		if not is_instance_valid(node) or _freeze_owned(node) or seen.has(node):
+			continue
+		seen[node] = true
+		if node != tree.root:
+			result.append(node)
+		for i in range(node.get_child_count() - 1, -1, -1):
+			todo.append(node.get_child(i))
+	return result
+
+
+func _freeze_effective(node: Node) -> int:
+	var parent: Node = node
+	while parent != null and parent.process_mode == Node.PROCESS_MODE_INHERIT:
+		parent = parent.get_parent()
+	return parent.process_mode if parent != null else Node.PROCESS_MODE_PAUSABLE
+
+
+func _freeze_validate(p: Dictionary) -> String:
+	var roots: Array = _freeze_select(p)
+	if roots.is_empty():
+		return "Select a valid game node, excluding the bridge"
+	if bool(p.get("tweens", false)) and (roots.size() != 1 or roots[0] != get_tree().root):
+		return "Tween ownership is not exposed. Set root_path:/root explicitly for scene-wide tween pause."
+	return ""
+
+
+func _freeze_inspect(p: Dictionary, limit: int) -> Dictionary:
+	var tree: SceneTree = get_tree()
+	var roots: Array = _freeze_select(p)
+	if roots.is_empty():
+		return {"error": "Select a valid game node, excluding the bridge"}
+	var list: Array = _freeze_nodes(roots)
+	var candidates: int = 0
+	var shown: Array = []
+	var callbacks_count: int = 0
+	var systems: Dictionary = {"timers": 0, "animations": 0, "gpu_particles": 0, "physics_bodies": 0, "scene_tweens": tree.get_processed_tweens().size()}
+	for node in list:
+		if node is Timer:
+			systems["timers"] = int(systems["timers"]) + 1
+		if node is AnimationPlayer or node is AnimationTree:
+			systems["animations"] = int(systems["animations"]) + 1
+		if node is GPUParticles2D or node is GPUParticles3D:
+			systems["gpu_particles"] = int(systems["gpu_particles"]) + 1
+		if node is PhysicsBody2D or node is PhysicsBody3D:
+			systems["physics_bodies"] = int(systems["physics_bodies"]) + 1
+		var mode: int = _freeze_effective(node)
+		if mode != Node.PROCESS_MODE_ALWAYS and mode != Node.PROCESS_MODE_WHEN_PAUSED:
+			continue
+		candidates += 1
+		var callbacks: Array = []
+		if node.is_processing():
+			callbacks.append("process")
+		if node.is_physics_processing():
+			callbacks.append("physics")
+		if node.is_processing_internal() or node.is_physics_processing_internal():
+			callbacks.append("internal")
+		if node.is_processing_input() or node.is_processing_unhandled_input():
+			callbacks.append("input")
+		if callbacks.is_empty():
+			continue
+		callbacks_count += 1
+		if shown.size() >= limit:
+			continue
+		shown.append({
+			"path": str(node.get_path()), "type": node.get_class(),
+			"mode": FREEZE_MODES[node.process_mode], "effective": FREEZE_MODES[mode],
+			"can_process": node.can_process(), "callbacks": callbacks,
+		})
+	return {
+		"success": true, "action": "inspect", "paused": tree.paused, "frozen": _freeze_active,
+		"scanned": list.size(), "eligible_when_paused": candidates, "with_callbacks": callbacks_count,
+		"nodes": shown, "truncated": callbacks_count > shown.size() or list.size() > 50000,
+		"systems": systems, "overrides": _freeze_stored.size(), "held_tweens": _freeze_tweens.size(),
+		"limits": "Eligibility, not measured activity. Signals, deferred work, SceneTreeTimers and threads can run. Physics pauses globally. GPU particles and scene-wide Tweens need explicit controls.",
+	}
+
+
+func _freeze_watch_read(entry: Dictionary) -> Variant:
+	var tree: SceneTree = get_tree()
+	var node: Node = tree.root.get_node_or_null(str(entry.get("node_path", "")))
+	var prop: String = str(entry.get("property", ""))
+	if node == null or not (prop in node):
+		return {"missing": true}
+	var item: Variant = _variant_to_json(node.get(prop))
+	var json_str: String = JSON.stringify(item)
+	return item if json_str.length() <= 280 else {"size": json_str.length(), "digest": json_str.sha256_text()}
+
+
+func _freeze_watch_rows(watch_raw: Variant, observe_frames: int) -> Dictionary:
+	var rows: Array = []
+	var arr: Array = watch_raw
+	for entry in arr:
+		if not (entry is Dictionary) or not (entry as Dictionary).has("node_path") or not (entry as Dictionary).has("property"):
+			return {"error": "each watch entry needs node_path and property"}
+		var ed: Dictionary = entry
+		rows.append({"node_path": str(ed["node_path"]), "property": str(ed["property"]), "before": _freeze_watch_read(ed)})
+	for i in observe_frames:
+		await get_tree().process_frame
+	for i in rows.size():
+		var ed2: Dictionary = arr[i]
+		var row: Dictionary = rows[i]
+		row["after"] = _freeze_watch_read(ed2)
+		row["changed"] = JSON.stringify(row["before"]) != JSON.stringify(row["after"])
+	return {"rows": rows, "observed_frames": observe_frames}
+
+
+func _freeze_hold(node: Node) -> void:
+	var tree: SceneTree = get_tree()
+	if not is_instance_valid(node) or node == tree.root or _freeze_owned(node) or not node.is_inside_tree():
+		return
+	var id: int = node.get_instance_id()
+	var entry: Dictionary = _freeze_stored.get(id, {})
+	if node.can_process():
+		if not entry.has("mode"):
+			entry["mode"] = node.process_mode
+		node.process_mode = Node.PROCESS_MODE_PAUSABLE
+	if _freeze_particles and (node is GPUParticles2D or node is GPUParticles3D) and node.speed_scale != 0.0:
+		if not entry.has("speed"):
+			entry["speed"] = node.speed_scale
+		node.speed_scale = 0.0
+	if not entry.is_empty():
+		entry["ref"] = weakref(node)
+		_freeze_stored[id] = entry
+
+
+func _freeze_hold_tweens() -> void:
+	if not _freeze_active or _freeze_stepping or not _freeze_all_tweens:
+		return
+	for tween in get_tree().get_processed_tweens():
+		if tween != null and tween.is_valid() and tween.is_running():
+			tween.pause()
+			_freeze_tweens.append(weakref(tween))
+
+
+func _freeze_on_node_added(node: Node) -> void:
+	if not _freeze_active or _freeze_stepping or _freeze_owned(node):
+		return
+	for ref in _freeze_roots:
+		var root: Node = ref.get_ref()
+		if root != null and (root == node or root.is_ancestor_of(node)):
+			_freeze_hold(node)
+			if not node.is_node_ready():
+				node.ready.connect(_freeze_after_ready.bind(weakref(node)), CONNECT_ONE_SHOT)
+			return
+
+
+func _freeze_after_ready(ref: WeakRef) -> void:
+	var node: Node = ref.get_ref()
+	if node == null or not _freeze_active or _freeze_stepping or not node.is_inside_tree():
+		return
+	for root_ref in _freeze_roots:
+		var root: Node = root_ref.get_ref()
+		if root != null and (root == node or root.is_ancestor_of(node)):
+			_freeze_hold(node)
+			return
+
+
+func _freeze_restore_one(id: int) -> void:
+	if not _freeze_stored.has(id):
+		return
+	var entry: Dictionary = _freeze_stored[id]
+	_freeze_stored.erase(id)
+	var node: Node = entry.get("ref", null).get_ref() if entry.get("ref", null) != null else null
+	if node != null and is_instance_valid(node):
+		if entry.has("mode"):
+			node.process_mode = int(entry["mode"])
+		if entry.has("speed"):
+			node.speed_scale = float(entry["speed"])
+
+
+func _freeze_on_node_removed(node: Node) -> void:
+	_freeze_restore_one(node.get_instance_id())
+
+
+func _freeze_restore_all() -> void:
+	for id in _freeze_stored.keys():
+		_freeze_restore_one(int(id))
+	for ref in _freeze_tweens:
+		var tween: Tween = ref.get_ref()
+		if tween != null and tween.is_valid() and not tween.is_running():
+			tween.play()
+	_freeze_tweens.clear()
+
+
+func _freeze_begin(p: Dictionary) -> Dictionary:
+	if _freeze_active:
+		return {"error": "A freeze is active. Resume before changing its scope."}
+	var reason: String = _freeze_validate(p)
+	if reason != "":
+		return {"error": reason}
+	var roots: Array = _freeze_select(p)
+	var list: Array = _freeze_nodes(roots)
+	if list.size() > 50000:
+		return {"error": "Freeze scope exceeds 50000 nodes. Choose a smaller subtree."}
+	var tree: SceneTree = get_tree()
+	_freeze_was_paused = tree.paused
+	_freeze_particles = bool(p.get("particles", false))
+	_freeze_all_tweens = bool(p.get("tweens", false))
+	for root in roots:
+		_freeze_roots.append(weakref(root))
+	_freeze_active = true
+	tree.paused = true
+	tree.node_added.connect(_freeze_on_node_added)
+	tree.node_removed.connect(_freeze_on_node_removed)
+	for node in list:
+		_freeze_hold(node)
+	_freeze_hold_tweens()
+	if _freeze_all_tweens:
+		tree.process_frame.connect(_freeze_hold_tweens)
+	return {"success": true, "paused": true, "frozen": true, "scanned": list.size(), "overrides": _freeze_stored.size(), "held_tweens": _freeze_tweens.size(), "previous_paused": _freeze_was_paused}
+
+
+func _freeze_release(restore_pause: bool = false) -> Dictionary:
+	var tree: SceneTree = get_tree()
+	var count: int = _freeze_stored.size()
+	if _freeze_active:
+		_freeze_active = false
+		_freeze_stepping = false
+		if tree.node_added.is_connected(_freeze_on_node_added):
+			tree.node_added.disconnect(_freeze_on_node_added)
+		if tree.node_removed.is_connected(_freeze_on_node_removed):
+			tree.node_removed.disconnect(_freeze_on_node_removed)
+		if tree.process_frame.is_connected(_freeze_hold_tweens):
+			tree.process_frame.disconnect(_freeze_hold_tweens)
+		_freeze_restore_all()
+		_freeze_roots.clear()
+		tree.paused = _freeze_was_paused if restore_pause else false
+	return {"success": true, "paused": tree.paused, "frozen": false, "restored": count}
+
+
+func _freeze_start_step() -> void:
+	if _freeze_active:
+		_freeze_stepping = true
+		_freeze_restore_all()
+	get_tree().paused = false
+
+
+func _freeze_finish_step(paused: bool) -> void:
+	var tree: SceneTree = get_tree()
+	tree.paused = paused
+	if not _freeze_active:
+		return
+	if not paused:
+		_freeze_release(false)
+		return
+	_freeze_stepping = false
+	var targets: Array = []
+	for ref in _freeze_roots:
+		var node: Node = ref.get_ref()
+		if node != null and is_instance_valid(node) and node.is_inside_tree():
+			targets.append(node)
+	for node2 in _freeze_nodes(targets):
+		_freeze_hold(node2)
+	_freeze_hold_tweens()
 
 
 # --- Step exact frames ---
-## @note Advance an exact number of frames while frozen. frames defaults to 1; physics:true or frame_type:"physics" steps physics ticks instead of render frames. The tree is paused first and left paused afterwards; one render step unfreezes for exactly one frame (node _process runs once) and pauses again, so it is deterministic regardless of FPS/time_scale. Reply reports frames stepped and wall time, not a screenshot.
+## @note Advance an exact number of frames while frozen. frames defaults to 1; physics:true or frame_type:"physics" steps physics ticks instead of render frames. The tree is paused first and left paused afterwards (pause_after:false resumes instead); one render step temporarily restores freezes/modes for exactly the requested frames and re-freezes, so results are deterministic regardless of FPS/time_scale. If the game (or a pause_on_emit signal) pauses early, interrupted:true and frames is the completed count. Reply reports before/after frame counters and wall time, not a screenshot.
 func _cmd_step_frames(params: Dictionary) -> void:
 	var frames: int = int(params.get("frames", 1))
 	var frame_type: String = str(params.get("frame_type", "render")).to_lower()
 	var physics: bool = bool(params.get("physics", false)) or frame_type == "physics"
+	var pause_after: bool = bool(params.get("pause_after", true))
 	if frame_type != "render" and frame_type != "physics":
 		_send_response({"error": "Unknown frame_type: %s" % frame_type, "accepted_values": ["render", "physics"]})
 		return
@@ -6789,23 +7870,327 @@ func _cmd_step_frames(params: Dictionary) -> void:
 		return
 	var tree: SceneTree = get_tree()
 	var was_paused: bool = tree.paused
-	tree.paused = true
 	var t0: int = Time.get_ticks_msec()
-	for i in frames:
-		if physics:
-			await _step_one_physics_frame(tree)
-		else:
-			await _step_one_render_frame(tree)
+	var res: Dictionary = await _advance_game_frames(frames, "physics" if physics else "render", pause_after, Callable())
+	res["physics"] = physics
+	res["was_paused"] = was_paused
+	res["step_ms"] = Time.get_ticks_msec() - t0
+	if res.get("interrupted", false):
+		res["note"] = "The tree was paused before all requested frames completed (interrupted:true); frames is the completed count."
+	elif not pause_after and not res.get("paused", false):
+		res["note"] = "Stepped without re-pausing (pause_after:false)."
+	else:
+		res["note"] = "The tree is paused after stepping; call pause_game(paused:false) to resume normal play."
+	_send_response(res)
+
+
+func _frame_stamp() -> Dictionary:
+	return {"process_frame": Engine.get_process_frames(), "physics_frame": Engine.get_physics_frames(), "drawn": Engine.get_frames_drawn()}
+
+
+## 精确推进 frames 帧并保持暂停（或按 pause_after）。tick 可选，每帧开始时调用一次。
+func _advance_game_frames(frames: int, kind: String, pause_after: bool, tick: Callable) -> Dictionary:
+	var tree: SceneTree = get_tree()
+	var start_usec: int = Time.get_ticks_usec()
+	var before: Dictionary = _frame_stamp()
+	var completed: int = frames
 	tree.paused = true
-	_send_response({
+	if kind == "physics":
+		await tree.physics_frame
+		_freeze_start_step()
+		for i in frames:
+			if tick.is_valid():
+				tick.call(i)
+			await tree.physics_frame
+			if tree.paused:
+				completed = i + 1
+				break
+	else:
+		await tree.process_frame
+		_freeze_start_step()
+		if tick.is_valid():
+			tick.call(0)
+		for i in range(1, frames):
+			await tree.process_frame
+			if tree.paused:
+				completed = i
+				break
+			if tick.is_valid():
+				tick.call(i)
+		if not tree.paused:
+			if DisplayServer.get_name() == "headless":
+				await tree.process_frame
+			else:
+				await RenderingServer.frame_post_draw
+	var interrupted: bool = tree.paused
+	_freeze_finish_step(interrupted or pause_after)
+	return {
 		"success": true,
-		"frames": frames,
-		"physics": physics,
-		"paused": true,
-		"was_paused": was_paused,
-		"step_ms": Time.get_ticks_msec() - t0,
-		"note": "The tree is paused after stepping; call pause_game(paused:false) to resume normal play.",
-	})
+		"frames": completed,
+		"requested_frames": frames,
+		"interrupted": interrupted,
+		"frame_type": kind,
+		"paused": tree.paused,
+		"frozen": _freeze_active,
+		"before": before,
+		"after": _frame_stamp(),
+		"elapsed_us": Time.get_ticks_usec() - start_usec,
+	}
+
+
+# --- Condition helpers (wait_for) ---
+func _cond_numeric(v: Variant) -> Variant:
+	if v is int or v is float:
+		return v
+	if v is String and v.length() <= 20 and v.is_valid_int():
+		return v.to_int()
+	return null
+
+
+func _cond_bound(x: Variant, actual: Variant) -> Variant:
+	if actual is int:
+		if x is String and x.length() <= 20 and x.is_valid_int() and str(x.to_int()) == x:
+			return x.to_int()
+		if x is float and floor(x) == x and absf(x) <= 9007199254740991.0:
+			return int(x)
+	return x
+
+
+func _cond_equal(a: Variant, b: Variant) -> bool:
+	if typeof(a) != typeof(b):
+		if not ((a is int or a is float) and (b is int or b is float)):
+			return false
+		var whole: Variant = a if a is int else b
+		return absf(float(whole)) <= 9007199254740991.0 and float(a) == float(b)
+	if a is Array:
+		if (a as Array).size() != (b as Array).size():
+			return false
+		for i in (a as Array).size():
+			if not _cond_equal((a as Array)[i], (b as Array)[i]):
+				return false
+		return true
+	if a is Dictionary:
+		if (a as Dictionary).size() != (b as Dictionary).size():
+			return false
+		for k in (a as Dictionary):
+			if not (b as Dictionary).has(k) or not _cond_equal((a as Dictionary)[k], (b as Dictionary)[k]):
+				return false
+		return true
+	return a == b
+
+
+func _cond_matches(value: Variant, op: String, expected_raw: Variant, min_raw: Variant, max_raw: Variant, tolerance: float, relative_tolerance: float, initial: Variant) -> bool:
+	var expected: Variant = _cond_bound(expected_raw, value)
+	if op == "changed":
+		if typeof(value) != typeof(initial) and not ((value is int or value is float) and (initial is int or initial is float)):
+			return true
+		return not _cond_equal(value, initial)
+	if op == "contains":
+		if value is String:
+			return str(expected) in (value as String)
+		if value is Array:
+			for item in (value as Array):
+				if _cond_equal(item, expected):
+					return true
+			return false
+		if value is Dictionary:
+			return (value as Dictionary).has(expected) or (value as Dictionary).has(str(expected))
+		return false
+	if op == "eq" or op == "ne":
+		var equal: bool = _cond_equal(value, expected)
+		return equal if op == "eq" else not equal
+	if not (value is int or value is float):
+		return false
+	var expected_num: Variant = _cond_numeric(expected_raw)
+	if op == "approx":
+		if expected_num == null or not (expected_num is int or expected_num is float):
+			return false
+		if value is int and (float(value) > 9007199254740991.0 or float(value) < -9007199254740991.0):
+			return false
+		var tol: float = maxf(tolerance, absf(float(expected_num)) * relative_tolerance)
+		return absf(float(value) - float(expected_num)) <= tol
+	if op == "between":
+		var low: Variant = _cond_numeric(min_raw)
+		var high: Variant = _cond_numeric(max_raw)
+		if low == null or high == null:
+			return false
+		return float(value) >= float(low) and float(value) <= float(high)
+	if expected_num == null:
+		return false
+	match op:
+		"gt":
+			return float(value) > float(expected_num)
+		"gte":
+			return float(value) >= float(expected_num)
+		"lt":
+			return float(value) < float(expected_num)
+		"lte":
+			return float(value) <= float(expected_num)
+	return false
+
+
+# --- Wait for a property condition or a signal token ---
+## @note Blocks until a condition is met or timeout_ms (default 3000, max 105000) expires. Mode A: node_path exists (exists:false waits for deletion) or node_path + property + op + value. ops: eq (default), ne, gt, gte, lt, lte, between (min/max inclusive), contains (array item / dict key / substring), changed (different from the first observation), approx (tolerance default 0.000001 plus relative_tolerance). path selects a nested field: "stats.hits.0" or ["stats","hits",0]. stable_frames (default 1) requires N consecutive matching observations. frame_type:"physics" checks on physics frames. pause_on_match:true pauses the tree when matched; freeze:{root_path,...} also masks ALWAYS/when-paused nodes (requires pause_on_match). Mode B: token from await_signal waits for that signal (consumes the token); args are returned. On timeout returns {error, timed_out:true, value}. Checked immediately once, then once per frame.
+func _cmd_wait_for(params: Dictionary) -> void:
+	var token: String = str(params.get("token", ""))
+	var node_path: String = str(params.get("node_path", ""))
+	var prop: String = str(params.get("property", ""))
+	var timeout_ms: int = clampi(int(params.get("timeout_ms", 3000)), 1, 105000)
+	var frame_type: String = str(params.get("frame_type", "render")).to_lower()
+	var stable_frames: int = clampi(int(params.get("stable_frames", 1)), 1, 600)
+	var pause_on_match: bool = bool(params.get("pause_on_match", false))
+	var freeze_raw: Variant = params.get("freeze", null)
+	var exists: bool = bool(params.get("exists", true))
+	var op: String = str(params.get("op", "eq")).to_lower()
+	var value: Variant = params.get("value", null)
+	var path_raw: Variant = params.get("path", null)
+	var min_v: Variant = params.get("min", null)
+	var max_v: Variant = params.get("max", null)
+	var tolerance: float = float(params.get("tolerance", 0.000001))
+	var relative_tolerance: float = float(params.get("relative_tolerance", 0.0))
+	if frame_type != "render" and frame_type != "physics":
+		_send_response({"error": "frame_type must be render or physics", "accepted_values": ["render", "physics"]})
+		return
+	if op != "eq" and op != "ne" and op != "gt" and op != "gte" and op != "lt" and op != "lte" and op != "between" and op != "contains" and op != "changed" and op != "approx":
+		_send_response({"error": "Unknown op: %s" % op, "accepted_ops": COND_OPS})
+		return
+	if freeze_raw != null:
+		if not (freeze_raw is Dictionary):
+			_send_response({"error": "freeze must be an object like {root_path:\"/root/Game\"}"})
+			return
+		if not pause_on_match or token != "":
+			_send_response({"error": "Set freeze on await_signal or use a node condition with pause_on_match:true"})
+			return
+		var fr: Dictionary = freeze_raw
+		if _freeze_active:
+			_send_response({"error": "A freeze is already active"})
+			return
+		if not fr.is_empty():
+			var freason: String = _freeze_validate(fr)
+			if freason != "":
+				_send_response({"error": freason})
+				return
+	if token == "":
+		if node_path == "":
+			_send_response({"error": "Provide node_path (condition wait) or token (from await_signal)"})
+			return
+		if prop == "":
+			if params.has("op") or params.has("value") or params.has("path") or params.has("min") or params.has("max") or params.has("tolerance") or params.has("relative_tolerance"):
+				_send_response({"error": "A property comparison requires property"})
+				return
+			if params.has("exists") and not (params.get("exists") is bool):
+				_send_response({"error": "exists must be true or false"})
+				return
+		else:
+			if params.has("exists"):
+				_send_response({"error": "exists checks a node without a property"})
+				return
+			if op == "between":
+				var low_n: Variant = _cond_numeric(min_v)
+				var high_n: Variant = _cond_numeric(max_v)
+				if low_n == null or high_n == null or float(low_n) > float(high_n):
+					_send_response({"error": "between requires numeric min <= max"})
+					return
+			elif op != "changed" and not params.has("value"):
+				_send_response({"error": "Specify a comparison value"})
+				return
+			if (op == "gt" or op == "gte" or op == "lt" or op == "lte") and _cond_numeric(value) == null:
+				_send_response({"error": "Numeric comparison requires a number or decimal integer"})
+				return
+			if op == "approx" and _cond_numeric(value) == null:
+				_send_response({"error": "approx requires a numeric value"})
+				return
+			if op != "approx" and (params.has("tolerance") or params.has("relative_tolerance")):
+				_send_response({"error": "Tolerances require op:\"approx\""})
+				return
+	var tree: SceneTree = get_tree()
+	var start_ms: int = Time.get_ticks_msec()
+	var deadline_ms: int = start_ms + timeout_ms
+	var fields: Array = []
+	if path_raw is String and str(path_raw) != "":
+		fields = (path_raw as String).split(".", false)
+	elif path_raw is Array:
+		fields = path_raw
+	var consecutive: int = 0
+	var initial: Variant = null
+	var initialized: bool = false
+	var last: Variant = null
+	while true:
+		if token != "":
+			var waiter: Dictionary = _signal_waiters.get(token, {})
+			if waiter.is_empty():
+				_send_response({"error": "Unknown or expired signal token", "token": token})
+				return
+			if waiter.get("done", false):
+				var values: Array = []
+				for arg in waiter.get("args", []):
+					values.append(_variant_to_json(arg))
+				var sname: String = str(waiter.get("signal_name", ""))
+				var fz: Variant = waiter.get("freeze", null)
+				_finish_waiter(token, waiter)
+				if fz == null and pause_on_match:
+					tree.paused = true
+				var res: Dictionary = {"success": true, "received": true, "args": values, "signal_name": sname, "at": _frame_stamp()}
+				if fz is Dictionary:
+					res["freeze"] = fz
+					if (fz as Dictionary).has("error"):
+						res["success"] = false
+						res["error"] = (fz as Dictionary)["error"]
+				_send_response(res)
+				return
+			if Time.get_ticks_msec() / 1000.0 >= float(waiter.get("deadline", 0.0)):
+				_finish_waiter(token, waiter)
+				_send_response({"error": "Signal expired", "timed_out": true})
+				return
+		else:
+			var hit: bool = false
+			var node: Node = tree.root.get_node_or_null(node_path)
+			if prop == "":
+				last = node != null
+				hit = bool(last) == exists
+			elif node == null:
+				hit = false
+			elif not (prop in node):
+				_send_response({"error": "Unknown property %s on %s" % [prop, node_path]})
+				return
+			else:
+				var cur: Variant = _variant_to_json(node.get(prop))
+				var available: bool = true
+				for field in fields:
+					var key: String = str(int(field)) if (field is int or field is float) else str(field)
+					if cur is Dictionary and (cur as Dictionary).has(key):
+						cur = (cur as Dictionary)[key]
+					elif cur is Array and key.length() <= 8 and key.is_valid_int() and key == str(key.to_int()) and key.to_int() >= 0 and key.to_int() < (cur as Array).size():
+						cur = (cur as Array)[key.to_int()]
+					else:
+						available = false
+						cur = null
+						break
+				last = cur
+				if available and not initialized:
+					initial = cur
+					initialized = true
+				hit = available and _cond_matches(cur, op, value, min_v, max_v, tolerance, relative_tolerance, initial)
+			consecutive = consecutive + 1 if hit else 0
+			if consecutive >= stable_frames:
+				var out: Dictionary = {"success": true, "matched": true, "value": last, "at": _frame_stamp(), "elapsed_ms": Time.get_ticks_msec() - start_ms}
+				if freeze_raw is Dictionary and not (freeze_raw as Dictionary).is_empty():
+					var fres: Dictionary = _freeze_begin(freeze_raw)
+					out["freeze"] = fres
+					if fres.has("error"):
+						out["success"] = false
+						out["error"] = fres["error"]
+				elif pause_on_match:
+					tree.paused = true
+				_send_response(out)
+				return
+		if Time.get_ticks_msec() >= deadline_ms:
+			_send_response({"error": "Condition timed out", "timed_out": true, "value": last, "at": _frame_stamp(), "elapsed_ms": Time.get_ticks_msec() - start_ms})
+			return
+		if frame_type == "physics":
+			await tree.physics_frame
+		else:
+			await tree.process_frame
 
 
 func _safe_file_prefix(raw: String, default_prefix: String) -> String:
@@ -6900,6 +8285,20 @@ func _cmd_capture_sequence(params: Dictionary) -> void:
 	var region: Variant = params.get("region", null)
 	var step_raw: Variant = params.get("step", null)
 	var physics: bool = bool(params.get("physics", false))
+	var layout: String = str(params.get("layout", "frames")).to_lower()
+	var columns: int = int(params.get("columns", 0))
+	var compare: bool = bool(params.get("compare", false))
+	var pixel_tolerance_raw: int = int(params.get("pixel_tolerance", 0))
+	var pixel_tolerance: int = clampi(pixel_tolerance_raw, 0, 255)
+	if layout != "frames" and layout != "sheet":
+		_send_response({"error": "layout must be \"frames\" or \"sheet\"", "accepted_values": ["frames", "sheet"]})
+		return
+	if columns != 0 and (columns < 1 or columns > 8):
+		_send_response({"error": "columns must be 1..8"})
+		return
+	if pixel_tolerance_raw < 0 or pixel_tolerance_raw > 255:
+		_send_response({"error": "pixel_tolerance must be 0..255"})
+		return
 	if interval > 0:
 		every = interval
 	var targets: Array = []
@@ -6932,6 +8331,12 @@ func _cmd_capture_sequence(params: Dictionary) -> void:
 		return
 	if targets.size() > 1000:
 		_send_response({"error": "too many frames (max 1000 per call)"})
+		return
+	if layout == "sheet" and targets.size() < 2:
+		_send_response({"error": "layout:\"sheet\" needs at least 2 frames"})
+		return
+	if compare and targets.size() < 2:
+		_send_response({"error": "compare needs at least 2 frames (use screenshot compare_to for a single earlier PNG)"})
 		return
 	var dir_info: Dictionary = _prepare_output_dir(save_dir_raw, "save_dir")
 	if not dir_info.get("ok", false):
@@ -6971,6 +8376,7 @@ func _cmd_capture_sequence(params: Dictionary) -> void:
 		"physics": physics,
 		"format": opt_res["format"],
 		"quality": opt_res["quality"],
+		"layout": "frames",
 		"captures": captures,
 		"total_ms": Time.get_ticks_msec() - t0,
 	}
@@ -6982,7 +8388,102 @@ func _cmd_capture_sequence(params: Dictionary) -> void:
 		payload["note"] = "step:true paused the game so frames could advance deterministically; the tree is left paused."
 	if failures.size() > 0:
 		payload["failures"] = failures.slice(0, 10)
+	if layout == "sheet" and ok_count == captures.size():
+		var sheet_res: Dictionary = _build_capture_sheet(captures, columns, dir_info, prefix)
+		if sheet_res.has("error"):
+			payload["success"] = false
+			payload["error"] = sheet_res["error"]
+			payload["sheet_error"] = sheet_res["error"]
+		else:
+			payload["layout"] = "sheet"
+			payload["sheet"] = sheet_res
+	if compare and ok_count == captures.size():
+		var first_img: Dictionary = _load_rgba_image(_capture_target_path(captures[0]))
+		var last_img: Dictionary = _load_rgba_image(_capture_target_path(captures[captures.size() - 1]))
+		if not first_img.get("ok", false) or not last_img.get("ok", false):
+			payload["success"] = false
+			payload["comparison_error"] = str(first_img.get("error", last_img.get("error", "could not load captures")))
+		else:
+			var a_img: Image = first_img["image"]
+			var b_img: Image = last_img["image"]
+			if a_img.get_width() != b_img.get_width() or a_img.get_height() != b_img.get_height():
+				payload["success"] = false
+				payload["comparison_error"] = "First and last capture sizes differ (%dx%d vs %dx%d)" % [a_img.get_width(), a_img.get_height(), b_img.get_width(), b_img.get_height()]
+			else:
+				payload["comparison"] = _image_difference(a_img, b_img, pixel_tolerance)
+				payload["pixel_tolerance"] = pixel_tolerance
 	_send_response(payload)
+
+
+func _capture_target_path(rec: Dictionary) -> String:
+	if rec.has("resolved_path") and str(rec["resolved_path"]) != "":
+		return str(rec["resolved_path"])
+	return str(rec.get("path", ""))
+
+
+func _load_rgba_image(path: String) -> Dictionary:
+	if path == "" or not FileAccess.file_exists(path):
+		return {"ok": false, "error": "Capture image file not found: %s" % path}
+	var img: Image = Image.new()
+	var err: int = img.load(path)
+	if err != OK or img.is_empty():
+		return {"ok": false, "error": "Could not load capture image %s (%s)" % [path, _error_name(err)]}
+	if img.get_format() != Image.FORMAT_RGBA8:
+		img.convert(Image.FORMAT_RGBA8)
+	return {"ok": true, "image": img}
+
+
+## 把一组同尺寸截图拼成一张联系表（PNG）：默认每格最大 480 宽，总画布上限 1920x1440。
+func _build_capture_sheet(recs: Array, columns: int, dir_info: Dictionary, prefix: String) -> Dictionary:
+	var n: int = recs.size()
+	var first_res: Dictionary = _load_rgba_image(_capture_target_path(recs[0]))
+	if not first_res.get("ok", false):
+		return {"error": first_res.get("error", "could not load first capture")}
+	var first: Image = first_res["image"]
+	var w0: int = first.get_width()
+	var h0: int = first.get_height()
+	if w0 <= 0 or h0 <= 0 or w0 > 8192 or h0 > 8192:
+		return {"error": "Capture size %dx%d cannot be used for a sheet" % [w0, h0]}
+	var cols: int = columns if columns > 0 else int(ceil(sqrt(float(n))))
+	cols = clampi(cols, 1, mini(8, n))
+	var rows: int = int(ceil(float(n) / float(cols)))
+	var scale: float = minf(1.0, minf(1920.0 / float(w0 * cols), 1440.0 / float(h0 * rows)))
+	var cell_w: int = maxi(1, int(floor(float(w0) * scale)))
+	var cell_h: int = maxi(1, int(floor(float(h0) * scale)))
+	var sheet: Image = Image.create(cols * cell_w, rows * cell_h, false, Image.FORMAT_RGBA8)
+	sheet.fill(Color(0.0, 0.0, 0.0, 1.0))
+	for i in n:
+		var rec: Dictionary = recs[i]
+		if not rec.get("ok", true):
+			return {"error": "Capture %d failed; no sheet built" % i}
+		var one_res: Dictionary = _load_rgba_image(_capture_target_path(rec)) if i > 0 else {"ok": true, "image": first}
+		if not one_res.get("ok", false):
+			return {"error": one_res.get("error", "could not load capture")}
+		var img: Image = one_res["image"]
+		if img.get_width() != w0 or img.get_height() != h0:
+			return {"error": "Capture frames have different sizes; cannot build a sheet"}
+		var dx: int = (i % cols) * cell_w
+		var dy: int = int(i / cols) * cell_h
+		if cell_w == w0 and cell_h == h0:
+			sheet.blit_rect(img, Rect2i(0, 0, w0, h0), Vector2i(dx, dy))
+		else:
+			var small: Image = img.duplicate()
+			small.resize(cell_w, cell_h, Image.INTERPOLATE_BILINEAR)
+			sheet.blit_rect(small, Rect2i(0, 0, cell_w, cell_h), Vector2i(dx, dy))
+	var display_dir: String = str(dir_info["display"])
+	if display_dir.ends_with("/") and display_dir.length() > 1:
+		display_dir = display_dir.substr(0, display_dir.length() - 1)
+	var target_dir: String = str(dir_info["target"])
+	var sheet_name: String = prefix + "_sheet.png"
+	var display_path: String = display_dir + "/" + sheet_name
+	var target_path: String = target_dir + "/" + sheet_name
+	var save_err: int = sheet.save_png(target_path)
+	if save_err != OK:
+		return {"error": "Failed to save sheet to %s (%s)" % [display_path, _error_name(save_err)]}
+	var out: Dictionary = {"path": display_path, "width": sheet.get_width(), "height": sheet.get_height(), "columns": cols, "rows": rows, "format": "png", "bytes": _file_size(target_path)}
+	if display_path != target_path:
+		out["resolved_path"] = target_path
+	return out
 
 
 ## @note Record every rendered frame (or stepped frame when paused / step:true) as an image sequence into save_dir. frames is the number of frames to record (1-100000). Saves <prefix>_00000.jpg... plus <prefix>_manifest.json listing every file, and returns manifest_path / first_path / last_path / avg_fps / avg_frame_ms (files list only with list_files:true). format defaults to "jpg" (quality default 85); width/height/scale/region work like screenshot. Frames are captured at the end of each rendered frame and encoded on worker threads. For a real AVI use godot_run_project movie_path (Godot --write-movie) instead.
@@ -7567,7 +9068,7 @@ func _prune_event_watchers() -> void:
 
 # --- Automation test sequence ---
 func _sequence_step_kind(step: Dictionary) -> Dictionary:
-	var kinds: Array = ["key", "key_hold", "key_release", "action", "wait_frames", "wait_physics_frames", "wait_ms", "wait_seconds", "wait_until", "eval", "assert", "click", "capture", "capture_frames", "check_errors"]
+	var kinds: Array = ["key", "key_hold", "key_release", "action", "wait_frames", "wait_physics_frames", "wait_ms", "wait_seconds", "wait_until", "eval", "assert", "click", "capture", "capture_frames", "check_errors", "command"]
 	var found: Array = []
 	for k in kinds:
 		if step.has(k):
@@ -7590,6 +9091,8 @@ func _sequence_step_kind(step: Dictionary) -> Dictionary:
 		allowed = ["capture_frames", "physics"]
 	elif kind == "action":
 		allowed = ["action", "pressed"]
+	elif kind == "command":
+		allowed = ["command", "params"]
 	for raw_key in step.keys():
 		var key: String = str(raw_key)
 		if not allowed.has(key):
@@ -7668,6 +9171,14 @@ func _validate_sequence_step(step: Dictionary, kind: String) -> String:
 		"check_errors":
 			if not (step["check_errors"] is bool):
 				return "check_errors must be true or false"
+		"command":
+			if not (step["command"] is String) or str(step["command"]).strip_edges() == "":
+				return "command must be a non-empty command name"
+			var cmd_name: String = str(step["command"]).strip_edges()
+			if cmd_name == "batch" or cmd_name == "run_sequence":
+				return "%s cannot be nested inside run_sequence" % cmd_name
+			if step.has("params") and not (step["params"] is Dictionary):
+				return "params must be an object of that command's parameters"
 	return ""
 
 
@@ -7918,6 +9429,19 @@ func _cmd_run_sequence(params: Dictionary) -> void:
 				await _run_capture_targets(targets, dir_info, opt_res, step_prefix, tree.paused, cap_physics, captures, capture_tasks)
 				entry["captures"] = captures.slice(start_cap_idx)
 				entry["ok"] = true
+			"command":
+				var sub_cmd: String = str(step["command"]).strip_edges()
+				var sub_params: Dictionary = {}
+				if step.has("params") and step["params"] is Dictionary:
+					sub_params = (step["params"] as Dictionary).duplicate(true)
+				var r_sub: Dictionary = await _invoke_sequence_command(sub_cmd, sub_params)
+				entry["command"] = sub_cmd
+				entry["ok"] = not r_sub.has("error")
+				entry["result"] = r_sub
+				if r_sub.has("error"):
+					entry["error"] = r_sub["error"]
+					success = false
+					sequence_errors.append({"index": i, "kind": "command", "command": sub_cmd, "error": r_sub["error"]})
 			"check_errors":
 				entry["ok"] = true
 				entry["deferred"] = "checked by the plugin after the sequence (passes only when no script/engine errors were captured)"
@@ -7975,6 +9499,18 @@ func _cmd_run_sequence(params: Dictionary) -> void:
 # 性能采样报告（profile） / UI 语义区域注册表（ui_regions）
 # ══════════════════════════════════════════════════════════════════════════
 
+## 记录一条采样事件（手动 mark 始终记录；命令/信号/clip 仅在 events:true 时记录）。
+func _profile_record_event(kind: String, label: String) -> void:
+	if not _profile_active:
+		return
+	if kind != "mark" and not _profile_track_events:
+		return
+	if _profile_events.size() >= 128:
+		_profile_events_dropped += 1
+		return
+	_profile_events.append({"at_us": Time.get_ticks_usec(), "frame": Engine.get_process_frames(), "kind": kind, "label": label.left(96)})
+
+
 func _profile_on_process() -> void:
 	if not _profile_active:
 		return
@@ -8009,10 +9545,10 @@ func _profile_on_process() -> void:
 		_profile_active = false
 
 
-func _profile_summary(samples: Array, top_n: int) -> Dictionary:
+func _profile_summary(samples: Array, top_n: int, threshold_ms: float = 33.333) -> Dictionary:
 	var n: int = samples.size()
 	if n == 0:
-		return {"summary": {"frames": 0, "note": "no samples were collected (profile may have been stopped immediately)"}, "slowest_frames": []}
+		return {"summary": {"frames": 0, "threshold_ms": snappedf(threshold_ms, 0.001), "slow_frames": 0, "note": "no samples were collected (profile may have been stopped immediately)"}, "slowest_frames": []}
 	var dts: Array = []
 	var sum_dt: float = 0.0
 	var sum_cpu: float = 0.0
@@ -8023,6 +9559,7 @@ func _profile_summary(samples: Array, top_n: int) -> Dictionary:
 	var max_dc: int = 0
 	var sum_prim: float = 0.0
 	var max_prim: int = 0
+	var slow_frames: int = 0
 	var first: Dictionary = samples[0]
 	var last: Dictionary = samples[n - 1]
 	var mem_start: int = int(first["mem"])
@@ -8041,6 +9578,8 @@ func _profile_summary(samples: Array, top_n: int) -> Dictionary:
 		var dt: float = float(s["dt"])
 		dts.append(dt)
 		sum_dt += dt
+		if dt > threshold_ms:
+			slow_frames += 1
 		var cpu: float = float(s["cpu"])
 		sum_cpu += cpu
 		if cpu > max_cpu:
@@ -8093,6 +9632,8 @@ func _profile_summary(samples: Array, top_n: int) -> Dictionary:
 		"max_fps": snappedf(1000.0 / maxf(float(dts[0]), 0.001), 0.1),
 		"fps_1pct_low": snappedf(1000.0 / maxf(sum_worst1 / float(count_1pct), 0.001), 0.1),
 		"fps_0p1pct_low": snappedf(1000.0 / maxf(sum_worst01 / float(count_01pct), 0.001), 0.1),
+		"threshold_ms": snappedf(threshold_ms, 0.001),
+		"slow_frames": slow_frames,
 		"low_fps_basis": {"samples": n, "worst_1pct_frames": count_1pct, "worst_0p1pct_frames": count_01pct, "note": "1%/0.1% lows average the slowest frames (at least one frame); small sample counts make them equal the single slowest frame."},
 		"frame_ms": {
 			"avg": snappedf(avg_dt, 0.001),
@@ -8114,7 +9655,9 @@ func _profile_summary(samples: Array, top_n: int) -> Dictionary:
 	return {"summary": summary, "slowest_frames": slowest}
 
 
-func _profile_write_json(target_path: String, report: Dictionary, samples: Array) -> Dictionary:
+
+
+func _profile_write_json(target_path: String, report: Dictionary, samples: Array, events: Array = [], events_dropped: int = 0) -> Dictionary:
 	var f: FileAccess = FileAccess.open(target_path, FileAccess.WRITE)
 	if f == null:
 		return {"ok": false, "error": FileAccess.get_open_error()}
@@ -8122,6 +9665,8 @@ func _profile_write_json(target_path: String, report: Dictionary, samples: Array
 		"generated_at_ms": int(Time.get_unix_time_from_system() * 1000.0),
 		"summary": report["summary"],
 		"slowest_frames": report["slowest_frames"],
+		"events": events,
+		"events_dropped": events_dropped,
 		"samples": samples,
 	}
 	f.store_string(JSON.stringify(doc, "  "))
@@ -8129,36 +9674,98 @@ func _profile_write_json(target_path: String, report: Dictionary, samples: Array
 	return {"ok": true}
 
 
-func _profile_write_csv(target_path: String, samples: Array) -> Dictionary:
+func _profile_write_csv(target_path: String, samples: Array, events: Array = []) -> Dictionary:
 	var f: FileAccess = FileAccess.open(target_path, FileAccess.WRITE)
 	if f == null:
 		return {"ok": false, "error": FileAccess.get_open_error()}
-	f.store_line("sample,t_ms,frame_ms,fps,cpu_ms,physics_ms,memory_static,object_count,node_count,orphan_nodes,draw_calls,primitives,video_mem,texture_mem")
+	var has_events: bool = not events.is_empty()
+	var header: String = "sample,t_ms,frame_ms,fps,cpu_ms,physics_ms,memory_static,object_count,node_count,orphan_nodes,draw_calls,primitives,video_mem,texture_mem"
+	if has_events:
+		header += ",events"
+	f.store_line(header)
 	for i in samples.size():
 		var s: Dictionary = samples[i]
-		f.store_line("%d,%.3f,%.3f,%.2f,%.3f,%.3f,%d,%d,%d,%d,%d,%d,%d,%d" % [
-			i, float(s["t"]), float(s["dt"]), float(s["fps"]), float(s["cpu"]), float(s["phys"]),
-			int(s["mem"]), int(s["obj"]), int(s["nodes"]), int(s["orphans"]), int(s["dc"]), int(s["prim"]),
-			int(s["vmem"]), int(s["tmem"]),
-		])
+		var line: String = "%d,%.3f,%.3f,%.2f,%.3f,%.3f,%d,%d,%d,%d,%d,%d,%d,%d" % [i, float(s["t"]), float(s["dt"]), float(s["fps"]), float(s["cpu"]), float(s["phys"]), int(s["mem"]), int(s["obj"]), int(s["nodes"]), int(s["orphans"]), int(s["dc"]), int(s["prim"]), int(s["vmem"]), int(s["tmem"])]
+		if has_events:
+			var start_t: float = float(samples[i - 1]["t"]) if i > 0 else 0.0
+			var end_t: float = float(s["t"])
+			var labels: Array = []
+			for ev in events:
+				var et: float = float(ev.get("elapsed_ms", 0.0))
+				if et > start_t and et <= end_t:
+					var label_clean: String = str(ev.get("label", "")).replace("\r", " ").replace("\n", " ")
+					labels.append("%s@%.1fms %s" % [str(ev.get("kind", "")), et, label_clean])
+			if labels.is_empty():
+				line += ","
+			else:
+				line += ',"' + " | ".join(PackedStringArray(labels)).replace('"', '""') + '"'
+		f.store_line(line)
 	f.close()
 	return {"ok": true}
 
 
+func _profile_delta(base_sum: Dictionary, cur_sum: Dictionary, baseline: String) -> Dictionary:
+	var delta: Dictionary = {"baseline": baseline}
+	for key in ["avg_fps", "fps_1pct_low", "fps_0p1pct_low"]:
+		if base_sum.has(key) and cur_sum.has(key):
+			delta[key] = snappedf(float(cur_sum[key]) - float(base_sum[key]), 0.1)
+	for pair in [["frame_ms", "p95"], ["frame_ms", "p99"], ["frame_ms", "max"], ["cpu_process_ms", "avg"], ["physics_ms", "avg"], ["draw_calls", "avg"]]:
+		var outer: String = str(pair[0])
+		var inner: String = str(pair[1])
+		var b_outer: Variant = base_sum.get(outer, null)
+		var c_outer: Variant = cur_sum.get(outer, null)
+		if b_outer is Dictionary and c_outer is Dictionary and (b_outer as Dictionary).has(inner) and (c_outer as Dictionary).has(inner):
+			delta[outer + "_" + inner] = snappedf(float(c_outer[inner]) - float(b_outer[inner]), 0.01)
+	var b_mem: Variant = base_sum.get("memory_static_bytes", null)
+	var c_mem: Variant = cur_sum.get("memory_static_bytes", null)
+	if b_mem is Dictionary and c_mem is Dictionary and (b_mem as Dictionary).has("peak") and (c_mem as Dictionary).has("peak"):
+		delta["memory_static_peak_bytes"] = int(c_mem["peak"]) - int(b_mem["peak"])
+	return delta
+
+
 ## @note Sample per-frame performance. action is required:
-##   start — clear old samples and start sampling (interval_frames: sample every N frames, default 1; max_samples default 18000, auto-stops when reached).
-##   stop — stop and return summary {frames, duration_ms, avg_fps, min_fps, max_fps, fps_1pct_low, fps_0p1pct_low, frame_ms {avg, median, p95, p99, max}, cpu_process_ms {avg, max}, physics_ms {avg, max}, memory_static_bytes {start, end, delta, peak}, objects / nodes / orphan_nodes {start, end, delta}, draw_calls {avg, max}, primitives {avg, max}, video_mem_bytes {start, end, delta}} and slowest_frames (top_slowest, default 10). Pass save_path (.json or .csv; extension or output_format selects format) to write the full per-frame series to disk (missing directories are created); include_series:true also returns series in the reply.
-##   status — {active, samples, elapsed_ms}. reset — stop and clear.
+##   start — clear old samples and start sampling (interval_frames: sample every N frames, default 1; max_samples default 18000, auto-stops when reached; events:true records command/signal/clip timeline events alongside manual marks).
+##   stop — stop and return summary {frames, duration_ms, avg_fps, min_fps, max_fps, fps_1pct_low, fps_0p1pct_low, threshold_ms, slow_frames, frame_ms {avg, median, p95, p99, max}, cpu_process_ms {avg, max}, physics_ms {avg, max}, memory_static_bytes {start, end, delta, peak}, objects / nodes / orphan_nodes {start, end, delta}, draw_calls {avg, max}, primitives {avg, max}, video_mem_bytes {start, end, delta}} and slowest_frames (top_slowest or top, default 10). threshold_ms (default 33.333) marks frames slower than that (slow_frames count). Pass save_path (.json or .csv; extension or output_format selects format) to write the full per-frame series (includes events when present); include_series:true also returns series in the reply. snapshot:"name" stores this report as a named baseline (last 8 kept); compare_to:"name" adds delta:{baseline, avg_fps, fps_1pct_low, fps_0p1pct_low, frame_ms_p95, frame_ms_p99, frame_ms_max, ...} against a compatible baseline (same render mode).
+##   mark — record a timeline event with label while sampling (label max 96 chars; works even without events:true).
+##   status — {active, samples, elapsed_ms}. reset — stop and clear samples/events (named baselines stay).
 ## 1% / 0.1% lows are average FPS of the slowest 1% / 0.1% frames (at least one frame). CPU/frame times are real wall-clock frame intervals; per-frame engine work is in cpu_process_ms / physics_ms (GPU time is not exposed by the engine).
 func _cmd_profile(params: Dictionary) -> void:
 	var action: String = str(params.get("action", "")).to_lower()
+	var mark_label: String = str(params.get("label", ""))
+	var events_flag: bool = bool(params.get("events", false))
+	var snapshot_name: String = str(params.get("snapshot", ""))
+	var compare_to: String = str(params.get("compare_to", ""))
+	var threshold_raw: float = float(params.get("threshold_ms", 33.333))
+	var top_raw: Variant = params.get("top", null)
+	var interval_frames: int = clampi(int(params.get("interval_frames", 1)), 1, 1000)
+	var max_samples: int = clampi(int(params.get("max_samples", 18000)), 1, 200000)
+	var save_path: String = str(params.get("save_path", ""))
+	var output_format: String = str(params.get("output_format", "")).to_lower()
+	var include_series: bool = bool(params.get("include_series", false))
+	var top_slowest: int = clampi(int(params.get("top_slowest", 10)), 0, 100)
 	if action == "":
-		_send_response({"error": "action is required: start, stop, status or reset", "actions": ["start", "stop", "status", "reset"]})
+		_send_response({"error": "action is required: start, stop, status, reset or mark", "actions": ["start", "stop", "status", "reset", "mark"]})
+		return
+	if action != "start" and action != "stop" and action != "status" and action != "reset" and action != "mark":
+		_send_response({"error": "Unknown profile action: %s" % action, "actions": ["start", "stop", "status", "reset", "mark"]})
+		return
+	if snapshot_name.length() > 96:
+		_send_response({"error": "snapshot name must be at most 96 characters"})
+		return
+	if compare_to.length() > 96:
+		_send_response({"error": "compare_to name must be at most 96 characters"})
 		return
 	match action:
+		"mark":
+			if not _profile_active:
+				_send_response({"error": "Start a profile before marking an event"})
+				return
+			if mark_label.strip_edges() == "":
+				_send_response({"error": "label is required for profile mark"})
+				return
+			_profile_record_event("mark", mark_label)
+			_send_response({"success": true, "action": "mark", "events": _profile_events.size(), "dropped": _profile_events_dropped})
 		"start":
-			var interval_frames: int = clampi(int(params.get("interval_frames", 1)), 1, 1000)
-			var max_samples: int = clampi(int(params.get("max_samples", 18000)), 1, 200000)
 			_profile_samples = []
 			_profile_interval = interval_frames
 			_profile_max_samples = max_samples
@@ -8167,25 +9774,43 @@ func _cmd_profile(params: Dictionary) -> void:
 			_profile_start_usec = Time.get_ticks_usec()
 			_profile_last_usec = 0
 			_profile_frame_seq = 0
+			_profile_events = []
+			_profile_events_dropped = 0
+			_profile_track_events = events_flag
 			_send_response({
 				"success": true,
 				"action": "start",
 				"active": true,
 				"interval_frames": _profile_interval,
 				"max_samples": _profile_max_samples,
-				"note": "Profiling started; call profile with action:\"stop\" (optionally save_path) to collect the report.",
+				"events": events_flag,
+				"note": "Profiling started; call profile with action:\"stop\" (optionally save_path) to collect the report. Use action:\"mark\" with label to tag timeline events.",
 			})
 		"stop":
-			var save_path: String = str(params.get("save_path", ""))
-			var output_format: String = str(params.get("output_format", "")).to_lower()
-			var include_series: bool = bool(params.get("include_series", false))
-			var top_slowest: int = clampi(int(params.get("top_slowest", 10)), 0, 100)
 			if not _profile_active and _profile_samples.is_empty():
 				_send_response({"error": "profile is not running (call profile with action:\"start\" first)"})
 				return
+			if threshold_raw < 0.1 or threshold_raw > 10000.0:
+				_send_response({"error": "threshold_ms must be 0.1..10000"})
+				return
+			var top_count: int = clampi(int(top_raw) if top_raw != null else top_slowest, 0, 100)
+			if compare_to != "" and not _profile_names.has(compare_to):
+				_send_response({"error": "Unknown performance snapshot: %s" % compare_to, "available": _profile_names.keys()})
+				return
 			_profile_active = false
 			var samples_copy: Array = _profile_samples
-			var report: Dictionary = _profile_summary(samples_copy, top_slowest)
+			var report: Dictionary = _profile_summary(samples_copy, top_count, threshold_raw)
+			var is_headless: bool = DisplayServer.get_name() == "headless"
+			if compare_to != "":
+				var base_entry: Dictionary = _profile_names[compare_to]
+				if bool(base_entry.get("headless", false)) != is_headless:
+					_send_response({"error": "Incompatible profile project or render mode for compare_to (headless vs rendered)"})
+					return
+			var events_out: Array = []
+			for ev in _profile_events:
+				events_out.append({"kind": str(ev.get("kind", "")), "label": str(ev.get("label", "")), "frame": int(ev.get("frame", 0)), "elapsed_ms": snappedf(float(int(ev["at_us"]) - _profile_start_usec) / 1000.0, 0.01)})
+			var events_dropped: int = _profile_events_dropped
+			var had_tracking: bool = _profile_track_events
 			var payload: Dictionary = {
 				"success": true,
 				"action": "stop",
@@ -8194,6 +9819,20 @@ func _cmd_profile(params: Dictionary) -> void:
 				"slowest_frames": report["slowest_frames"],
 				"samples": samples_copy.size(),
 			}
+			if had_tracking or events_dropped > 0 or not events_out.is_empty():
+				payload["event_count"] = events_out.size()
+				payload["events_dropped"] = events_dropped
+				if not events_out.is_empty():
+					payload["events"] = events_out
+			if compare_to != "":
+				payload["delta"] = _profile_delta(_profile_names[compare_to]["summary"], report["summary"], compare_to)
+			if snapshot_name != "":
+				_profile_names.erase(snapshot_name)
+				_profile_names[snapshot_name] = {"summary": report["summary"].duplicate(true), "headless": is_headless}
+				if _profile_names.size() > 8:
+					var oldest: Variant = _profile_names.keys()[0]
+					_profile_names.erase(oldest)
+				payload["snapshot"] = snapshot_name
 			if save_path != "":
 				var prepare: Dictionary = _prepare_output_path(save_path, "profile.json", "save_path")
 				if not prepare.get("ok", false):
@@ -8208,9 +9847,9 @@ func _cmd_profile(params: Dictionary) -> void:
 				var t0: int = Time.get_ticks_msec()
 				var write_res: Dictionary
 				if fmt == "csv":
-					write_res = _profile_write_csv(str(prepare["target"]), samples_copy)
+					write_res = _profile_write_csv(str(prepare["target"]), samples_copy, events_out)
 				else:
-					write_res = _profile_write_json(str(prepare["target"]), report, samples_copy)
+					write_res = _profile_write_json(str(prepare["target"]), report, samples_copy, events_out, events_dropped)
 				if not write_res.get("ok", false):
 					var werr: int = int(write_res.get("error", -1))
 					_send_response({
@@ -8233,6 +9872,9 @@ func _cmd_profile(params: Dictionary) -> void:
 				payload["file"] = file_info
 			if include_series:
 				payload["series"] = samples_copy
+			_profile_events = []
+			_profile_events_dropped = 0
+			_profile_track_events = false
 			_send_response(payload)
 		"status":
 			var elapsed_ms: int = 0
@@ -8248,17 +9890,20 @@ func _cmd_profile(params: Dictionary) -> void:
 				"elapsed_ms": elapsed_ms,
 				"interval_frames": _profile_interval,
 				"max_samples": _profile_max_samples,
+				"events": _profile_events.size(),
+				"events_tracking": _profile_track_events,
 			})
 		"reset":
 			_profile_active = false
 			_profile_samples = []
+			_profile_events = []
+			_profile_events_dropped = 0
+			_profile_track_events = false
 			_profile_started_ms = 0
 			_profile_start_usec = 0
 			_profile_last_usec = 0
 			_profile_frame_seq = 0
 			_send_response({"success": true, "action": "reset", "active": false, "samples": 0})
-		_:
-			_send_response({"error": "Unknown profile action: %s" % action, "actions": ["start", "stop", "status", "reset"]})
 
 
 # --- UI semantic regions ---
@@ -8585,7 +10230,907 @@ func _cmd_ui_regions(params: Dictionary) -> void:
 			_send_response({"error": "Unknown ui_regions action: %s" % action, "actions": ["register", "update", "unregister", "clear", "list", "get", "click"]})
 
 
+# ══════════════════════════════════════════════════════════════════════════
+# 属性快照（state）——保存/对比/恢复少量显式属性
+# ══════════════════════════════════════════════════════════════════════════
+
+const STATE_ALLOWED: Array = [TYPE_BOOL, TYPE_INT, TYPE_FLOAT, TYPE_STRING, TYPE_VECTOR2, TYPE_VECTOR2I, TYPE_VECTOR3, TYPE_VECTOR3I, TYPE_COLOR, TYPE_QUATERNION, TYPE_RECT2, TYPE_TRANSFORM2D, TYPE_TRANSFORM3D]
+const STATE_RESERVED: Array = ["name", "owner", "script", "process_mode", "scene_file_path", "unique_name_in_owner", "process_thread_group", "process_thread_group_order", "process_thread_messages", "multiplayer"]
+
+
+func _state_eligible(node: Node, prop: String) -> bool:
+	if prop in STATE_RESERVED or prop.begins_with("metadata/") or not (prop in node):
+		return false
+	for info in node.get_property_list():
+		if str(info.get("name", "")) == prop:
+			var usage: int = int(info.get("usage", 0))
+			return (usage & PROPERTY_USAGE_READ_ONLY) == 0 and ((usage & (PROPERTY_USAGE_SCRIPT_VARIABLE | PROPERTY_USAGE_STORAGE | PROPERTY_USAGE_EDITOR)) != 0 or prop == "global_position" or prop == "global_transform")
+	return false
+
+
+func _state_small(value: Variant) -> bool:
+	var t: int = typeof(value)
+	if not STATE_ALLOWED.has(t):
+		return false
+	if value is float and not is_finite(value):
+		return false
+	if value is String and (value as String).length() > 2048:
+		return false
+	return true
+
+
+func _state_save(scene: Node, snap_name: String, watch_raw: Variant) -> Dictionary:
+	if not (watch_raw is Array) or (watch_raw as Array).is_empty():
+		return {"error": "state.save needs watch:[{node_path, property}, ...]"}
+	if (watch_raw as Array).size() > 24:
+		return {"error": "state watch has too many fields (max 24)"}
+	var rows: Array = []
+	var visited: Dictionary = {}
+	var tree: SceneTree = get_tree()
+	for pair in (watch_raw as Array):
+		if not (pair is Dictionary) or not (pair as Dictionary).has("node_path") or not (pair as Dictionary).has("property"):
+			return {"error": "each watch entry needs node_path and property", "target": pair}
+		var pd: Dictionary = pair
+		var node: Node = tree.root.get_node_or_null(str(pd["node_path"]))
+		var prop: String = str(pd["property"])
+		if node == null or not (node == scene or scene.is_ancestor_of(node)) or not _state_eligible(node, prop):
+			return {"error": "Select a writable game-scene property", "target": pair}
+		var key: String = str(node.get_instance_id()) + "/" + prop
+		if visited.has(key):
+			return {"error": "Repeated snapshot field", "target": pair}
+		visited[key] = true
+		var value: Variant = node.get(prop)
+		if not _state_small(value):
+			return {"error": "Snapshot accepts small scalars, vectors, colors and transforms only", "target": pair}
+		rows.append({"node_path": str(node.get_path()), "ref": weakref(node), "property": prop, "value": value})
+	_state_snapshots.erase(snap_name)
+	_state_snapshots[snap_name] = {"scene": weakref(scene), "rows": rows}
+	var result: Dictionary = {"success": true, "action": "save", "name": snap_name, "count": rows.size()}
+	if _state_snapshots.size() > 8:
+		var first_key: Variant = _state_snapshots.keys()[0]
+		result["evicted"] = str(first_key)
+		_state_snapshots.erase(first_key)
+	return result
+
+
+func _state_resolve(scene: Node, row: Dictionary) -> Node:
+	if not is_instance_valid(scene) or not scene.is_inside_tree():
+		return null
+	var ref: Variant = row.get("ref", null)
+	var node: Node = ref.get_ref() if ref != null else null
+	if node == null or not is_instance_valid(node) or not node.is_inside_tree() or node.get_tree().current_scene != scene:
+		return null
+	if node != scene and not scene.is_ancestor_of(node):
+		return null
+	var prop: String = str(row["property"])
+	if str(node.get_path()) != str(row["node_path"]) or not _state_eligible(node, prop):
+		return null
+	var current: Variant = node.get(prop)
+	if typeof(current) != typeof(row["value"]) or not _state_small(current):
+		return null
+	return node
+
+
+## @note Save up to 24 explicit scalar/vector/color/transform properties of this game scene with action:"save", name and watch:[{node_path, property}]. action:"diff" or "restore" compares/applies against a named snapshot (last 8 kept); action:"list" lists names; action:"drop" removes one. Only the same scene instance, nodes and property types are restored; all targets are validated before the first write. Setters can have side effects; use while normally paused (thaw a deep freeze first). Does not roll back physics, RNG, network or files.
+func _cmd_state(params: Dictionary) -> void:
+	var action: String = str(params.get("action", "")).to_lower()
+	var snap_name: String = str(params.get("name", ""))
+	var watch_raw: Variant = params.get("watch", null)
+	if action == "":
+		_send_response({"error": "action is required: save, diff, restore, list or drop", "actions": ["save", "diff", "restore", "list", "drop"]})
+		return
+	match action:
+		"save", "diff", "restore", "list", "drop":
+			pass
+		_:
+			_send_response({"error": "Unknown state action: %s" % action, "actions": ["save", "diff", "restore", "list", "drop"]})
+			return
+	if action == "list":
+		_send_response({"success": true, "action": "list", "names": _state_snapshots.keys()})
+		return
+	if snap_name.is_empty():
+		_send_response({"error": "name is required", "action": action})
+		return
+	if action == "drop":
+		var removed: bool = _state_snapshots.has(snap_name)
+		_state_snapshots.erase(snap_name)
+		_send_response({"success": true, "action": "drop", "name": snap_name, "removed": removed})
+		return
+	var scene: Node = get_tree().current_scene
+	if scene == null:
+		_send_response({"error": "No active scene"})
+		return
+	if action == "save":
+		if watch_raw == null:
+			_send_response({"error": "Provide watch for state.save only"})
+			return
+		_send_response(_state_save(scene, snap_name, watch_raw))
+		return
+	if watch_raw != null:
+		_send_response({"error": "watch is only valid with action:\"save\""})
+		return
+	var snapshot: Dictionary = _state_snapshots.get(snap_name, {})
+	if snapshot.is_empty() or snapshot.get("scene", null) == null or snapshot["scene"].get_ref() != scene:
+		_send_response({"error": "No snapshot for this scene instance", "name": snap_name})
+		return
+	var changes: Array = []
+	var edits: Array = []
+	for row in snapshot["rows"]:
+		var node: Node = _state_resolve(scene, row)
+		if node == null:
+			_send_response({"error": "Target changed, was freed or has a different type. No writes made.", "node_path": row["node_path"], "property": row["property"], "restored": 0})
+			return
+		var current: Variant = node.get(str(row["property"]))
+		if current != row["value"]:
+			edits.append(row)
+			changes.append({"node_path": row["node_path"], "property": row["property"], "saved": _variant_to_json(row["value"]), "current": _variant_to_json(current)})
+	var result: Dictionary = {"success": true, "action": action, "name": snap_name, "count": snapshot["rows"].size(), "changed": edits.size(), "changes": changes.slice(0, 8), "truncated": changes.size() > 8}
+	if action == "restore":
+		if _freeze_active and not edits.is_empty():
+			_send_response({"error": "Thaw before restoring properties. Use normal pause for a stable inspection.", "restored": 0})
+			return
+		result["restored"] = 0
+		for row2 in edits:
+			var node2: Node = _state_resolve(scene, row2)
+			if node2 == null:
+				break
+			node2.set(str(row2["property"]), row2["value"])
+			if not is_instance_valid(node2) or node2.get(str(row2["property"])) != row2["value"]:
+				break
+			result["restored"] = int(result["restored"]) + 1
+		for row3 in snapshot["rows"]:
+			var node3: Node = _state_resolve(scene, row3)
+			if node3 == null or node3.get(str(row3["property"])) != row3["value"]:
+				result["success"] = false
+				result["error"] = "Restore incomplete. A setter changed the target. Inspect the live state."
+				result["partial"] = true
+				break
+	_send_response(result)
+
+
+# ══════════════════════════════════════════════════════════════════════════
+# 标准 Control 的语义 UI 操作（ui 命令）：按文字/名称/路径查找与操作
+# ══════════════════════════════════════════════════════════════════════════
+
+func _ui_label(c: Control) -> String:
+	if c is LineEdit and (c as LineEdit).secret:
+		return ""
+	if c is RichTextLabel:
+		return (c as RichTextLabel).get_parsed_text().left(160)
+	if c is LineEdit or c is BaseButton or c is Label or c is TextEdit:
+		if "text" in c:
+			return str(c.get("text")).left(160)
+	return ""
+
+
+func _ui_contains(c: Control, point: Vector2) -> bool:
+	var transform: Transform2D = c.get_global_transform_with_canvas()
+	if is_zero_approx(transform.determinant()):
+		return false
+	return Rect2(Vector2.ZERO, c.size).has_point(transform.affine_inverse() * point)
+
+
+func _ui_clipped(c: Control, pos: Vector2) -> bool:
+	if not c.get_viewport_rect().has_point(pos):
+		return true
+	var parent: Node = c.get_parent()
+	while parent != null and not (parent is Viewport):
+		if parent is Control and (parent as Control).clip_contents and not _ui_contains(parent as Control, pos):
+			return true
+		parent = parent.get_parent()
+	return false
+
+
+func _ui_blocked(c: Control, pos: Vector2, controls: Array) -> String:
+	var layer: CanvasLayer = c.get_canvas_layer_node()
+	var z: int = int(layer.layer) if layer != null else 0
+	for i in range(controls.size() - 1, -1, -1):
+		var other: Control = controls[i]
+		if other == c or other.is_ancestor_of(c) or not other.is_visible_in_tree():
+			continue
+		if other.mouse_filter == Control.MOUSE_FILTER_IGNORE:
+			continue
+		var ol: CanvasLayer = other.get_canvas_layer_node()
+		var oz: int = int(ol.layer) if ol != null else 0
+		if oz < z or (oz == z and not other.is_greater_than(c)):
+			continue
+		if c.is_ancestor_of(other) and other.mouse_filter == Control.MOUSE_FILTER_PASS:
+			continue
+		if _ui_contains(other, pos) and not _ui_clipped(other, pos):
+			return str(other.get_path())
+	return ""
+
+
+func _ui_inspect(c: Control, controls: Array) -> Dictionary:
+	var pos: Vector2 = c.get_global_transform_with_canvas() * (c.size * 0.5)
+	var is_visible: bool = c.is_visible_in_tree() and c.size.x > 0.0 and c.size.y > 0.0 and not _ui_clipped(c, pos)
+	var disabled: bool = not c.can_process() or c.mouse_filter == Control.MOUSE_FILTER_IGNORE
+	if c is BaseButton:
+		disabled = disabled or (c as BaseButton).disabled
+	if c is LineEdit or c is TextEdit or c is Slider or c is SpinBox:
+		var editable_val: Variant = c.get("editable")
+		if editable_val != null and not bool(editable_val):
+			disabled = true
+	var actionable: bool = c is BaseButton or c is Range or c is LineEdit or c is TextEdit or c is Tree or c is ItemList or c.focus_mode != Control.FOCUS_NONE or not c.gui_input.get_connections().is_empty()
+	var block: String = _ui_blocked(c, pos, controls) if is_visible else ""
+	var result: Dictionary = {
+		"path": str(c.get_path()), "type": c.get_class(), "text": _ui_label(c),
+		"center": [snappedf(pos.x, 0.1), snappedf(pos.y, 0.1)],
+		"visible": is_visible, "disabled": disabled,
+		"interactable": actionable and is_visible and not disabled and block == "",
+	}
+	if block != "":
+		result["blocked_by"] = block
+	if c is Range:
+		result["value"] = (c as Range).value
+	if c is BaseButton and (c as BaseButton).toggle_mode:
+		result["checked"] = (c as BaseButton).button_pressed
+	if c is OptionButton:
+		var ob: OptionButton = c as OptionButton
+		result["selected"] = ob.selected
+		var options: Array = []
+		for i in mini(ob.item_count, 30):
+			options.append(ob.get_item_text(i).left(96))
+		result["options"] = options
+	return result
+
+
+func _ui_matches(c: Control, root: Node, params: Dictionary) -> bool:
+	if c != root and not root.is_ancestor_of(c):
+		return false
+	if params.has("node_path") and str(c.get_path()) != str(params["node_path"]):
+		return false
+	if params.has("name") and not str(c.name).matchn(str(params["name"])):
+		return false
+	if params.has("type") and not c.is_class(str(params["type"])):
+		return false
+	if params.has("text"):
+		var label: String = _ui_label(c)
+		if bool(params.get("exact", true)):
+			return label == str(params["text"])
+		return label.containsn(str(params["text"]))
+	return true
+
+
+func _ui_click_deliver(point: Vector2, resolved_from: String) -> Dictionary:
+	var viewport: Viewport = get_viewport()
+	var position: Vector2 = viewport.get_final_transform() * point
+	for pressed in [true, false]:
+		var event: InputEventMouseButton = InputEventMouseButton.new()
+		event.position = position
+		event.global_position = position
+		event.button_index = MOUSE_BUTTON_LEFT
+		event.pressed = pressed
+		event.button_mask = MOUSE_BUTTON_MASK_LEFT if pressed else 0
+		Input.parse_input_event(event)
+		Input.flush_buffered_events()
+	return {"success": true, "clicked": {"x": point.x, "y": point.y, "button": MOUSE_BUTTON_LEFT}, "resolved_from": resolved_from}
+
+
+func _ui_run(params: Dictionary) -> Dictionary:
+	var viewport: Viewport = get_viewport()
+	var root: Node = viewport.get_node_or_null(str(params.get("root_path", "/root")))
+	if root == null:
+		return {"error": "UI root not found"}
+	var action: String = str(params.get("action", "list")).to_lower()
+	var controls: Array = []
+	for child in viewport.find_children("*", "Control", true, false):
+		if child.get_viewport() == viewport:
+			controls.append(child)
+	var candidates: Array = []
+	var data: Array = []
+	var unavailable: Array = []
+	var limit: int = clampi(int(params.get("limit", 30)), 1, 80)
+	var visible_only: bool = bool(params.get("visible_only", true))
+	var interactive_only: bool = bool(params.get("interactive_only", false))
+	for child2 in controls:
+		var c: Control = child2
+		if not _ui_matches(c, root, params):
+			continue
+		var item: Dictionary = _ui_inspect(c, controls)
+		if action == "list" and ((visible_only and not bool(item["visible"])) or (interactive_only and not bool(item["interactable"]))):
+			continue
+		if action == "click" and not params.has("node_path") and not (c is BaseButton) and params.has("text"):
+			continue
+		if action != "list" and not bool(item["interactable"]) and not params.has("node_path"):
+			if unavailable.size() < 2:
+				unavailable.append(item)
+			continue
+		candidates.append(c)
+		data.append(item)
+		if candidates.size() > limit or (action != "list" and candidates.size() > 1):
+			break
+	if action == "list":
+		return {"success": true, "action": "list", "controls": data.slice(0, limit), "truncated": data.size() > limit}
+	if candidates.is_empty() and not unavailable.is_empty():
+		return {"success": false, "action": action, "error": "Matching control is hidden, disabled, clipped or covered.", "matches": unavailable}
+	if candidates.size() != 1:
+		return {"success": false, "action": action, "error": "Expected one interactive control. Refine text, type or node_path.", "matches": data.slice(0, 2)}
+	var ctrl: Control = candidates[0]
+	var info: Dictionary = data[0]
+	if not bool(info["interactable"]):
+		return {"success": false, "action": action, "error": "Control is hidden, disabled, clipped or covered.", "control": info}
+	var value: Variant = params.get("value", null)
+	match action:
+		"click":
+			var motion: InputEventMouseMotion = InputEventMouseMotion.new()
+			motion.position = ctrl.get_global_transform_with_canvas() * (ctrl.size * 0.5)
+			motion.global_position = motion.position
+			viewport.push_input(motion, true)
+			if not is_instance_valid(ctrl) or not ctrl.is_inside_tree():
+				return {"success": false, "action": "click", "error": "Control left the scene on hover"}
+			var hovered: Control = viewport.gui_get_hovered_control()
+			if hovered != ctrl and (hovered == null or not ctrl.is_ancestor_of(hovered)):
+				return {"success": false, "action": "click", "error": "Godot's hover target does not match the control", "control": info, "hovered": str(hovered.get_path()) if hovered != null else null}
+			return {"action": "click", "point": motion.position, "resolved_from": "node_path:Control", "control": info}
+		"set_text":
+			if not (ctrl is LineEdit or ctrl is TextEdit) or not (value is String):
+				return {"success": false, "action": action, "error": "set_text requires a LineEdit or TextEdit and a string value"}
+			if ctrl is LineEdit and (ctrl as LineEdit).secret:
+				return {"success": false, "action": action, "error": "Secret fields are not supported by semantic UI tests"}
+			if str(ctrl.get("text")) != str(value):
+				ctrl.set("text", value)
+				if is_instance_valid(ctrl) and ctrl.is_inside_tree():
+					if ctrl is LineEdit:
+						(ctrl as LineEdit).text_changed.emit((ctrl as LineEdit).text)
+					elif ctrl is TextEdit:
+						(ctrl as TextEdit).text_changed.emit()
+		"set_value":
+			if not (ctrl is Range) or not ((value is float) or (value is int)):
+				return {"success": false, "action": action, "error": "set_value requires a Range and a numeric value"}
+			var rng: Range = ctrl as Range
+			if float(value) < rng.min_value or float(value) > rng.max_value:
+				return {"success": false, "action": action, "error": "Value outside control range", "min": rng.min_value, "max": rng.max_value}
+			rng.value = float(value)
+		"toggle":
+			if not (ctrl is BaseButton) or not (ctrl as BaseButton).toggle_mode or not (value is bool):
+				return {"success": false, "action": action, "error": "toggle requires a toggle button and a boolean value"}
+			(ctrl as BaseButton).button_pressed = bool(value)
+		"select":
+			if not (ctrl is OptionButton):
+				return {"success": false, "action": action, "error": "select requires an OptionButton"}
+			var ob: OptionButton = ctrl as OptionButton
+			var index: int = -1
+			if value is String:
+				for i in ob.item_count:
+					if ob.get_item_text(i) == str(value):
+						if index >= 0:
+							return {"success": false, "action": action, "error": "Duplicate option text. Use an index."}
+						index = i
+			elif value is float or value is int:
+				index = int(value)
+			if index < 0 or index >= ob.item_count or ob.is_item_disabled(index) or ob.is_item_separator(index):
+				return {"success": false, "action": action, "error": "Unknown or disabled option"}
+			if ob.selected != index:
+				ob.select(index)
+				ob.item_selected.emit(index)
+		_:
+			return {"error": "Unsupported UI action: %s" % action, "actions": ["list", "click", "set_text", "set_value", "toggle", "select"]}
+	var final_control: Dictionary = _ui_inspect(ctrl, controls) if is_instance_valid(ctrl) and ctrl.is_inside_tree() else info
+	return {"success": true, "action": action, "control": final_control}
+
+
+## @note Find and operate standard Godot Controls semantically. action:"list" (default) lists controls under root_path (default /root), visible only unless visible_only:false; interactive_only:true narrows to actionable ones (limit default 30, max 80). Filter by text (label/button text; exact:false allows case-insensitive substring), name (wildcard, case-insensitive), type (class/subclass) or node_path. To activate a unique control: click (verifies Godot's actual hover target first), set_text (LineEdit/TextEdit, emits text_changed), set_value (Range, numeric), toggle (toggle BaseButton, bool), select (OptionButton: item label or 0-based index). For a custom-drawn HUD without per-widget nodes use action:"click" with uv:{x,y} in [0,1) of the visible viewport (no other selector) — it injects a real click at that point. Returns {success, control:{path,type,text,center,visible,disabled,interactable,value?,checked?,options?}} or {error, matches:[...]} with candidates when no unique control matched. Custom HUDs can also register semantic regions via ui_regions.
+func _cmd_ui(params: Dictionary) -> void:
+	var action: String = str(params.get("action", "list")).to_lower()
+	var root_path: String = str(params.get("root_path", "/root"))
+	var type_filter: String = str(params.get("type", ""))
+	var name_filter: String = str(params.get("name", ""))
+	var node_path: String = str(params.get("node_path", ""))
+	var text_filter: String = str(params.get("text", ""))
+	var exact: bool = bool(params.get("exact", true))
+	var uv_raw: Variant = params.get("uv", null)
+	var value: Variant = params.get("value", null)
+	var visible_only: bool = bool(params.get("visible_only", true))
+	var interactive_only: bool = bool(params.get("interactive_only", false))
+	var limit: int = clampi(int(params.get("limit", 30)), 1, 80)
+	match action:
+		"list", "click", "set_text", "set_value", "toggle", "select":
+			pass
+		_:
+			_send_response({"error": "Unknown ui action: %s" % action, "actions": ["list", "click", "set_text", "set_value", "toggle", "select"]})
+			return
+	var viewport: Viewport = get_viewport()
+	if uv_raw != null:
+		if action != "click":
+			_send_response({"error": "uv is only valid with action:\"click\""})
+			return
+		if not (uv_raw is Dictionary) or not (uv_raw as Dictionary).has("x") or not (uv_raw as Dictionary).has("y"):
+			_send_response({"error": "uv must be an object {x, y} in [0,1) of the visible viewport"})
+			return
+		for raw_key in params.keys():
+			var k: String = str(raw_key)
+			if k != "action" and k != "uv":
+				_send_response({"error": "Custom UI clicks take only action:\"click\" and uv:{x,y} (got extra key: %s)" % k})
+				return
+		var uv: Dictionary = uv_raw
+		var ux: float = float(uv["x"])
+		var uy: float = float(uv["y"])
+		if ux < 0.0 or ux >= 1.0 or uy < 0.0 or uy >= 1.0:
+			_send_response({"error": "uv.x and uv.y must be in [0, 1)"})
+			return
+		var rect: Rect2 = viewport.get_visible_rect()
+		var point: Vector2 = rect.position + Vector2(ux, uy) * rect.size
+		var motion: InputEventMouseMotion = InputEventMouseMotion.new()
+		motion.position = point
+		motion.global_position = point
+		viewport.push_input(motion, true)
+		var res_uv: Dictionary = _ui_click_deliver(point, "uv")
+		res_uv["action"] = "click"
+		res_uv["point"] = {"x": point.x, "y": point.y}
+		_send_response(res_uv)
+		return
+	# 语义分支：把显式读到的键放进规范字典，避免未知键混入 _ui_run。
+	var norm: Dictionary = {"action": action, "root_path": root_path, "exact": exact, "limit": limit, "visible_only": visible_only, "interactive_only": interactive_only}
+	if type_filter != "":
+		norm["type"] = type_filter
+	if name_filter != "":
+		norm["name"] = name_filter
+	if node_path != "":
+		norm["node_path"] = node_path
+	if text_filter != "":
+		norm["text"] = text_filter
+	if value != null:
+		norm["value"] = value
+	if action != "list" and value == null and not (action == "click"):
+		_send_response({"error": "ui action %s requires value (text/number/bool/label or index)" % action})
+		return
+	var result: Dictionary = _ui_run(norm)
+	if result.has("point") and not result.has("error"):
+		var info_ctrl: Variant = result.get("control", null)
+		var delivered: Dictionary = _ui_click_deliver(result["point"], str(result.get("resolved_from", "node_path:Control")))
+		delivered["action"] = "click"
+		if info_ctrl is Dictionary:
+			delivered["control"] = info_ctrl
+		delivered["point"] = {"x": float(result["point"].x), "y": float(result["point"].y)}
+		result = delivered
+	_send_response(result)
+
+
+# ══════════════════════════════════════════════════════════════════════════
+# 事件录像（clip）：滚动帧缓存 + 触发前后帧 → 静音 MJPEG AVI
+# ══════════════════════════════════════════════════════════════════════════
+
+func _clip_disconnect_trigger() -> void:
+	if _clip_source != null and is_instance_valid(_clip_source) and _clip_source_cb.is_valid():
+		if _clip_source.is_connected(_clip_signal, _clip_source_cb):
+			_clip_source.disconnect(_clip_signal, _clip_source_cb)
+	_clip_source = null
+	_clip_signal = ""
+	_clip_source_cb = Callable()
+
+
+func _clip_detach() -> void:
+	if RenderingServer.frame_post_draw.is_connected(_clip_on_post_draw):
+		RenderingServer.frame_post_draw.disconnect(_clip_on_post_draw)
+	_clip_disconnect_trigger()
+
+
+func _clip_clear_buffer() -> void:
+	_clip_frames.clear()
+	_clip_opts = {}
+	_clip_state = "idle"
+	_clip_failure = ""
+	_clip_discarded = 0
+	_clip_next_frame = 0
+	_clip_trigger_us = 0
+	_clip_trigger_frame = 0
+	_clip_trigger_index = 0
+	_clip_readbacks = 0
+	_clip_cost_us = 0
+	_clip_peak = {}
+
+
+func _clip_cancel() -> void:
+	_clip_detach()
+	_clip_clear_buffer()
+
+
+func _clip_status() -> Dictionary:
+	if _clip_state == "idle":
+		return {"success": true, "action": "status", "state": "idle"}
+	var r: Dictionary = {
+		"success": true, "action": "status", "state": _clip_state,
+		"count": _clip_frames.size(), "readbacks": _clip_readbacks,
+		"requested_pre": _clip_limit, "requested_post": _clip_post,
+		"interval_frames": _clip_spacing,
+		"mean_capture_us": int(float(_clip_cost_us) / float(maxi(_clip_readbacks, 1))),
+	}
+	if not _clip_peak.is_empty():
+		r["peak_capture"] = _clip_peak
+	if not _clip_frames.is_empty():
+		var f: Dictionary = _clip_frames[0]
+		r["width"] = int(f["width"])
+		r["height"] = int(f["height"])
+	if _clip_trigger_us > 0:
+		r["trigger_frame"] = _clip_trigger_frame
+		if _clip_state != "failed":
+			r["trigger_index"] = _clip_trigger_index
+			r["pre_frames"] = _clip_trigger_index
+			r["post_frames"] = _clip_frames.size() - _clip_trigger_index
+		else:
+			r["pre_frames"] = 0
+			r["post_frames"] = 0
+		r["trigger_us"] = _clip_trigger_us
+	if _clip_state == "failed":
+		r["success"] = false
+		r["error"] = _clip_failure
+		r["discarded_frames"] = _clip_discarded
+	return r
+
+
+func _clip_fail(reason: String) -> void:
+	_clip_detach()
+	_clip_discarded = _clip_frames.size()
+	_clip_frames.clear()
+	_clip_state = "failed"
+	_clip_failure = reason
+
+
+func _clip_trigger() -> void:
+	if _clip_state != "armed":
+		return
+	_clip_state = "triggered"
+	_clip_trigger_us = Time.get_ticks_usec()
+	_clip_trigger_frame = Engine.get_process_frames()
+	_clip_trigger_index = _clip_frames.size()
+	_clip_next_frame = 0
+	_profile_record_event("clip", _clip_signal if _clip_signal != "" else "trigger")
+
+
+func _clip_arm_signal(node_path: String, signal_name: String) -> String:
+	var node: Node = get_tree().root.get_node_or_null(node_path)
+	if node == null or not node.has_signal(signal_name):
+		return "Unknown clip signal or node: %s.%s" % [node_path, signal_name]
+	_clip_source = node
+	_clip_signal = signal_name
+	var cb: Callable = func(_a = null, _b = null, _c = null, _d = null):
+		_clip_trigger()
+	_clip_source_cb = cb
+	if node.connect(signal_name, cb, CONNECT_ONE_SHOT) != OK:
+		_clip_disconnect_trigger()
+		return "Could not attach clip signal trigger"
+	return ""
+
+
+func _clip_frame_grab(opts: Dictionary) -> Dictionary:
+	var image: Image = get_viewport().get_texture().get_image()
+	if image == null or image.is_empty():
+		return {"ok": false, "error": "No rendered viewport texture"}
+	if opts.has("region"):
+		var region: Dictionary = opts["region"]
+		var area: Rect2i = Rect2i(int(region["x"]), int(region["y"]), int(region["width"]), int(region["height"]))
+		if not Rect2i(Vector2i.ZERO, image.get_size()).encloses(area):
+			return {"ok": false, "error": "Clip region is outside the rendered viewport"}
+		image = image.get_region(area)
+	var max_w: int = int(opts.get("max_width", 320))
+	var max_h: int = int(opts.get("max_height", 360))
+	var scale: float = minf(1.0, minf(float(max_w) / float(image.get_width()), float(max_h) / float(image.get_height())))
+	if scale < 1.0:
+		image.resize(maxi(1, roundi(float(image.get_width()) * scale)), maxi(1, roundi(float(image.get_height()) * scale)), Image.INTERPOLATE_BILINEAR)
+	return {"ok": true, "image": image, "width": image.get_width(), "height": image.get_height()}
+
+
+func _clip_on_post_draw() -> void:
+	if _clip_state != "armed" and _clip_state != "triggered":
+		return
+	if Time.get_ticks_msec() >= _clip_deadline_ms:
+		_clip_fail("Clip timed out before all frames were collected")
+		return
+	if _clip_state == "armed" and _clip_source != null and (not is_instance_valid(_clip_source) or not _clip_source.is_inside_tree()):
+		_clip_fail("Clip signal source disappeared before the event")
+		return
+	if (_clip_state == "armed" and _clip_limit == 0) or Engine.get_process_frames() < _clip_next_frame:
+		return
+	var t0: int = Time.get_ticks_usec()
+	var grabbed: Dictionary = _clip_frame_grab(_clip_opts)
+	if not grabbed.get("ok", false):
+		_clip_fail(str(grabbed.get("error", "Clip capture failed")))
+		return
+	var read_us: int = Time.get_ticks_usec() - t0
+	var width: int = int(grabbed["width"])
+	var height: int = int(grabbed["height"])
+	if width * height * (_clip_limit + _clip_post) > 12582912:
+		_clip_fail("Clip exceeds 12 megapixels. Reduce the frame count or resolution.")
+		return
+	if not _clip_frames.is_empty():
+		var prev: Dictionary = _clip_frames[0]
+		if int(prev["width"]) != width or int(prev["height"]) != height:
+			_clip_fail("Viewport dimensions changed while capturing a clip")
+			return
+	_clip_readbacks += 1
+	_clip_cost_us += read_us
+	if _clip_peak.is_empty() or read_us > int(_clip_peak.get("total_us", 0)):
+		_clip_peak = {"total_us": read_us, "frame": Engine.get_process_frames()}
+	_clip_next_frame = Engine.get_process_frames() + _clip_spacing
+	if _clip_state == "armed" and _clip_frames.size() == _clip_limit:
+		_clip_frames.pop_front()
+	_clip_frames.append({"image": grabbed["image"], "frame": Engine.get_process_frames(), "physics_frame": Engine.get_physics_frames(), "captured_us": Time.get_ticks_usec(), "width": width, "height": height})
+	if _clip_state == "triggered" and _clip_frames.size() >= _clip_trigger_index + _clip_post:
+		_clip_state = "ready"
+		_clip_detach()
+
+
+func _avi_chunk(id: String, data: PackedByteArray) -> PackedByteArray:
+	var out: PackedByteArray = id.to_ascii_buffer().slice(0, 4)
+	out.resize(8)
+	out.encode_u32(4, data.size())
+	out.append_array(data)
+	if (data.size() & 1) == 1:
+		out.append(0)
+	return out
+
+
+func _avi_list(id: String, parts: Array) -> PackedByteArray:
+	var body: PackedByteArray = id.to_ascii_buffer().slice(0, 4)
+	for part in parts:
+		body.append_array(part)
+	return _avi_chunk("LIST", body)
+
+
+## 把一组 JPEG 封装成单视频流静音 RIFF AVI（MJPEG）。返回空数组表示参数/帧无效。
+func _avi_mjpeg(frames: Array, width: int, height: int, fps: int) -> PackedByteArray:
+	var count: int = frames.size()
+	if count == 0 or count > 96 or fps < 1 or fps > 120 or width <= 0 or height <= 0 or width > 1280 or height > 1280:
+		return PackedByteArray()
+	var max_size: int = 0
+	for f in frames:
+		var jpg: PackedByteArray = f
+		if jpg.size() < 4 or jpg[0] != 0xFF or jpg[1] != 0xD8 or jpg[jpg.size() - 2] != 0xFF or jpg[jpg.size() - 1] != 0xD9:
+			return PackedByteArray()
+		if jpg.size() > max_size:
+			max_size = jpg.size()
+	var main: PackedByteArray = PackedByteArray()
+	main.resize(56)
+	main.encode_u32(0, int(round(1000000.0 / float(fps))))
+	main.encode_u32(4, (max_size + 8) * fps)
+	main.encode_u32(12, 0x10)
+	main.encode_u32(16, count)
+	main.encode_u32(24, 1)
+	main.encode_u32(28, max_size)
+	main.encode_u32(32, width)
+	main.encode_u32(36, height)
+	var stream: PackedByteArray = "vidsMJPG".to_ascii_buffer()
+	stream.resize(56)
+	stream.encode_u32(20, 1)
+	stream.encode_u32(24, fps)
+	stream.encode_u32(32, count)
+	stream.encode_u32(36, max_size)
+	stream.encode_u32(40, 0xffffffff)
+	stream.encode_u16(52, width)
+	stream.encode_u16(54, height)
+	var bitmap: PackedByteArray = PackedByteArray()
+	bitmap.resize(40)
+	bitmap.encode_u32(0, 40)
+	bitmap.encode_s32(4, width)
+	bitmap.encode_s32(8, height)
+	bitmap.encode_u16(12, 1)
+	bitmap.encode_u16(14, 24)
+	var mjpg: PackedByteArray = "MJPG".to_ascii_buffer()
+	for i in 4:
+		bitmap[16 + i] = mjpg[i]
+	bitmap.encode_u32(20, width * height * 3)
+	var header: PackedByteArray = _avi_list("hdrl", [_avi_chunk("avih", main), _avi_list("strl", [_avi_chunk("strh", stream), _avi_chunk("strf", bitmap)])])
+	var movi_parts: Array = []
+	var index: PackedByteArray = PackedByteArray()
+	index.resize(16 * count)
+	var offset: int = 4
+	for i in count:
+		var jpeg: PackedByteArray = frames[i]
+		var part: PackedByteArray = _avi_chunk("00dc", jpeg)
+		movi_parts.append(part)
+		var id_bytes: PackedByteArray = "00dc".to_ascii_buffer()
+		for j in 4:
+			index[16 * i + j] = id_bytes[j]
+		index.encode_u32(16 * i + 4, 0x10)
+		index.encode_u32(16 * i + 8, offset)
+		index.encode_u32(16 * i + 12, jpeg.size())
+		offset += part.size()
+	var movi: PackedByteArray = _avi_list("movi", movi_parts)
+	var body: PackedByteArray = "AVI ".to_ascii_buffer()
+	body.append_array(header)
+	body.append_array(movi)
+	body.append_array(_avi_chunk("idx1", index))
+	return _avi_chunk("RIFF", body)
+
+
+## @note Record frames AROUND an event as a silent MJPEG AVI (rendered modes only). action:"arm" starts a rolling buffer of pre_frames (0-48, default 8) frames, capturing every interval_frames (1-120, default 2); trigger it automatically with node_path + signal_name (both or neither) or manually with action:"trigger"; post_frames (1-48, default 12) frames are then kept; prime:true waits until the pre-buffer is filled before returning. max_width/max_height (default 320x360) downscale, region crops; timeout_ms (default 15000) bounds arming. Buffer needs first: action:"status" reports state/count/readbacks/peak_capture; action:"save" (save_path .avi absolute or user://, must not exist; fps default 30; quality 0.1-1 default 0.85) encodes JPEG frames and writes the AVI (audio:false), then clears the buffer; action:"cancel" drops the buffer. A readback costs frame time: avoid recording during performance baselines.
+func _cmd_clip(params: Dictionary) -> void:
+	var action: String = str(params.get("action", "")).to_lower()
+	var node_path: String = str(params.get("node_path", ""))
+	var signal_name: String = str(params.get("signal_name", ""))
+	var pre_frames: int = int(params.get("pre_frames", 8))
+	var post_frames: int = int(params.get("post_frames", 12))
+	var interval_frames: int = int(params.get("interval_frames", 2))
+	var prime: bool = bool(params.get("prime", false))
+	var timeout_ms: int = int(params.get("timeout_ms", 15000))
+	var max_width: int = int(params.get("max_width", 320))
+	var max_height: int = int(params.get("max_height", 360))
+	var region_raw: Variant = params.get("region", null)
+	var save_path: String = str(params.get("save_path", ""))
+	var fps: int = int(params.get("fps", 30))
+	var wait_ms: int = int(params.get("wait_ms", 3000))
+	var quality: float = float(params.get("quality", 0.85))
+	if action != "arm" and action != "trigger" and action != "status" and action != "save" and action != "cancel":
+		_send_response({"error": "action is required: arm, trigger, status, save or cancel", "actions": ["arm", "trigger", "status", "save", "cancel"]})
+		return
+	match action:
+		"status":
+			_send_response(_clip_status())
+			return
+		"cancel":
+			_clip_cancel()
+			_send_response({"success": true, "action": "cancel", "state": "idle"})
+			return
+		"trigger":
+			if _clip_state != "armed":
+				_send_response({"error": "Arm a clip before triggering", "state": _clip_state})
+				return
+			_clip_disconnect_trigger()
+			_clip_trigger()
+			_send_response(_clip_status())
+			return
+		"arm":
+			if _clip_state == "ready" or _clip_state == "armed" or _clip_state == "triggered":
+				_send_response({"error": "Save or cancel the previous clip before arming another.", "state": _clip_state})
+				return
+			if DisplayServer.get_name() == "headless":
+				_send_response({"error": "A clip needs rendering. Start the game without headless."})
+				return
+			if (node_path != "") != (signal_name != ""):
+				_send_response({"error": "Signal trigger needs node_path and signal_name together"})
+				return
+			if pre_frames < 0 or pre_frames > 48:
+				_send_response({"error": "pre_frames must be 0..48"})
+				return
+			if post_frames < 1 or post_frames > 48:
+				_send_response({"error": "post_frames must be 1..48"})
+				return
+			if interval_frames < 1 or interval_frames > 120:
+				_send_response({"error": "interval_frames must be 1..120"})
+				return
+			if timeout_ms < 100 or timeout_ms > 90000:
+				_send_response({"error": "timeout_ms must be 100..90000"})
+				return
+			if max_width < 16 or max_width > 1280 or max_height < 16 or max_height > 720:
+				_send_response({"error": "max_width must be 16..1280 and max_height 16..720"})
+				return
+			var opts: Dictionary = {"max_width": max_width, "max_height": max_height}
+			if region_raw != null:
+				if not (region_raw is Dictionary):
+					_send_response({"error": "region must be an object {x, y, width, height}"})
+					return
+				var rd: Dictionary = region_raw
+				var rx: int = int(rd.get("x", 0))
+				var ry: int = int(rd.get("y", 0))
+				var rw: int = int(rd.get("width", 0))
+				var rh: int = int(rd.get("height", 0))
+				if rx < 0 or ry < 0 or rw <= 0 or rh <= 0:
+					_send_response({"error": "region needs x >= 0, y >= 0, width > 0, height > 0"})
+					return
+				opts["region"] = {"x": rx, "y": ry, "width": rw, "height": rh}
+			_clip_cancel()
+			_clip_opts = opts
+			_clip_limit = pre_frames
+			_clip_post = post_frames
+			_clip_spacing = interval_frames
+			_clip_deadline_ms = Time.get_ticks_msec() + timeout_ms
+			if signal_name != "":
+				var arm_err: String = _clip_arm_signal(node_path, signal_name)
+				if arm_err != "":
+					_clip_cancel()
+					_send_response({"error": arm_err})
+					return
+			_clip_state = "armed"
+			_clip_next_frame = 0
+			RenderingServer.frame_post_draw.connect(_clip_on_post_draw)
+			if prime:
+				while _clip_state == "armed" and _clip_frames.size() < _clip_limit:
+					await get_tree().process_frame
+					if Time.get_ticks_msec() >= _clip_deadline_ms and _clip_state == "armed":
+						_clip_fail("Clip timed out while priming the buffer")
+			_send_response(_clip_status())
+			return
+		"save":
+			if save_path == "":
+				_send_response({"error": "save_path is required (a new .avi path, absolute OS path or user://)"})
+				return
+			if save_path.to_lower().ends_with(".png") or not save_path.to_lower().ends_with(".avi"):
+				_send_response({"error": "save_path must end with .avi"})
+				return
+			if fps < 1 or fps > 120:
+				_send_response({"error": "fps must be 1..120"})
+				return
+			if quality < 0.1 or quality > 1.0:
+				_send_response({"error": "quality must be 0.1..1.0"})
+				return
+			if wait_ms < 0 or wait_ms > 30000:
+				_send_response({"error": "wait_ms must be 0..30000"})
+				return
+			var deadline: int = Time.get_ticks_msec() + wait_ms
+			while (_clip_state == "armed" or _clip_state == "triggered") and Time.get_ticks_msec() < deadline:
+				await get_tree().process_frame
+			if _clip_state == "failed":
+				_send_response(_clip_status())
+				return
+			if _clip_state != "ready":
+				_send_response({"success": false, "error": "Clip is not ready. Check status or trigger, then retry save.", "state": _clip_state, "count": _clip_frames.size()})
+				return
+			var prep: Dictionary = _prepare_output_path(save_path, "clip.avi", "save_path")
+			if not prep.get("ok", false):
+				_send_response(prep.get("payload", {"error": "invalid save_path"}))
+				return
+			var target_path: String = str(prep["target"])
+			if FileAccess.file_exists(target_path):
+				_send_response({"error": "Clip destination exists. Choose a new .avi file.", "path": save_path})
+				return
+			var status: Dictionary = _clip_status()
+			var jpgs: Array = []
+			var frame_meta: Array = []
+			var enc_start: int = Time.get_ticks_usec()
+			var qt: float = clampf(quality, 0.1, 1.0)
+			for i in _clip_frames.size():
+				var fr: Dictionary = _clip_frames[i]
+				var img: Image = fr["image"]
+				var jpg: PackedByteArray = img.save_jpg_to_buffer(qt)
+				if jpg.is_empty():
+					_send_response({"success": false, "error": "JPEG encoding failed for clip frame %d" % i})
+					return
+				jpgs.append(jpg)
+				var rel_ms: float = 0.0
+				if _clip_trigger_us > 0:
+					rel_ms = float(int(fr["captured_us"]) - _clip_trigger_us) / 1000.0
+				frame_meta.append({"index": i, "frame": int(fr["frame"]), "bytes": jpg.size(), "offset_ms": snappedf(rel_ms, 0.01)})
+			var w: int = int(status.get("width", 0))
+			var h: int = int(status.get("height", 0))
+			var avi: PackedByteArray = _avi_mjpeg(jpgs, w, h, fps)
+			if avi.is_empty():
+				_send_response({"success": false, "error": "Could not assemble AVI (invalid JPEG size or frame parameters)"})
+				return
+			var file: FileAccess = FileAccess.open(target_path, FileAccess.WRITE)
+			if file == null:
+				_send_response({"success": false, "error": "Failed to open %s for writing (%s)" % [save_path, error_string(FileAccess.get_open_error())]})
+				return
+			file.store_buffer(avi)
+			var werr: int = file.get_error()
+			file.close()
+			if werr != OK:
+				_send_response({"success": false, "error": "Failed to write clip AVI (%s)" % error_string(werr)})
+				return
+			var metadata: Dictionary = status
+			metadata["action"] = "save"
+			metadata["state"] = "saved"
+			metadata["path"] = save_path
+			if str(prep["resolved"]) != "":
+				metadata["resolved_path"] = str(prep["resolved"])
+			if prep.get("dir_created", false):
+				metadata["directory_created"] = true
+			metadata["bytes"] = avi.size()
+			metadata["format"] = "MJPEG AVI"
+			metadata["audio"] = false
+			metadata["fps"] = fps
+			metadata["quality"] = qt
+			metadata["frames"] = frame_meta
+			metadata["encoding_us"] = Time.get_ticks_usec() - enc_start
+			metadata["discarded_frames"] = _clip_discarded
+			metadata.erase("requested_pre")
+			metadata.erase("requested_post")
+			metadata.erase("trigger_us")
+			_clip_cancel()
+			_send_response(metadata)
+			return
+
+
 func _exit_tree() -> void:
+	if _freeze_active:
+		_freeze_release(false)
+	if _clip_state != "idle" or _clip_source != null or RenderingServer.frame_post_draw.is_connected(_clip_on_post_draw):
+		_clip_cancel()
+	_state_snapshots.clear()
+	_tree_named_snapshots.clear()
+	_profile_events = []
+	_profile_track_events = false
+	_profile_names.clear()
 	for token in _event_watchers.keys():
 		_watcher_finish(_event_watchers[token], str(token), "shutdown")
 	_event_watchers.clear()

@@ -143,6 +143,86 @@ test('godot_run_project 工具声明并透传新启动参数', async () => {
   assert.equal(launched[0].opts.user_data_dir, 'C:/tmp/ud')
 })
 
+test('normalizeLaunchOptions：静音/渲染器/驱动/窗口模式/vsync 校验与归一化', () => {
+  const ok = normalizeLaunchOptions({
+    mute: true,
+    rendering_method: 'GL_COMPATIBILITY',
+    rendering_driver: 'D3D12',
+    window_mode: 'Windowed',
+    disable_vsync: true,
+    audio_driver: 'wasapi',
+  })
+  assert.equal(ok.ok, true)
+  assert.equal(ok.options.mute, true)
+  assert.equal(ok.options.rendering_method, 'gl_compatibility')
+  assert.equal(ok.options.rendering_driver, 'd3d12')
+  assert.equal(ok.options.window_mode, 'windowed')
+  assert.equal(ok.options.disable_vsync, true)
+  assert.equal(ok.options.audio_driver, 'WASAPI')
+  for (const bad of [
+    { mute: 'yes' },
+    { rendering_method: 'vulkan' },
+    { rendering_driver: 'software' },
+    { window_mode: 'tiny' },
+    { audio_driver: 'DirectSound' },
+    { disable_vsync: 1 },
+  ]) {
+    const res = normalizeLaunchOptions(bad)
+    assert.equal(res.ok, false, JSON.stringify(bad) + ' 应被拒绝')
+    assert.ok(typeof res.error === 'string' && res.error.length > 0)
+  }
+})
+
+test('buildLaunchArgv：追加渲染/音频/窗口/vsync 标志，mute 强制 Dummy 音频', () => {
+  const argv = buildLaunchArgv('C:/godot.exe', 'C:/proj', {
+    mute: true,
+    rendering_method: 'mobile',
+    rendering_driver: 'vulkan',
+    window_mode: 'maximized',
+    disable_vsync: true,
+    audio_driver: 'WASAPI',
+  })
+  assert.equal(argv[argv.indexOf('--rendering-method') + 1], 'mobile')
+  assert.equal(argv[argv.indexOf('--rendering-driver') + 1], 'vulkan')
+  assert.ok(argv.includes('--maximized'))
+  assert.ok(argv.includes('--disable-vsync'))
+  assert.equal(argv[argv.indexOf('--audio-driver') + 1], 'Dummy', 'mute 优先于显式 audio_driver')
+  const argv2 = buildLaunchArgv('C:/godot.exe', 'C:/proj', { window_mode: 'windowed', audio_driver: 'PulseAudio' })
+  assert.ok(argv2.includes('--windowed'))
+  assert.equal(argv2[argv2.indexOf('--audio-driver') + 1], 'PulseAudio')
+  assert.equal(argv2.includes('--disable-vsync'), false)
+})
+
+test('godot_run_project 工具声明并透传新启动参数', async () => {
+  const launched = []
+  const rt = {
+    async resolveProjectPath(input) { return input || 'C:/proj' },
+    async ensureInteractionAutoload() { return { status: 'ok' } },
+    async launchProject(projectPath, opts) {
+      launched.push({ projectPath, opts })
+      return { game_ready: true }
+    },
+  }
+  const tools = createEngineTools((o) => o, rt)
+  const tool = tools.find((t) => t.name === 'godot_run_project')
+  for (const key of ['mute', 'audio_driver', 'rendering_method', 'rendering_driver', 'window_mode', 'disable_vsync']) {
+    assert.ok(tool.properties[key], 'run_project 缺声明: ' + key)
+  }
+  await tool.execute({
+    project_path: 'C:/proj',
+    mute: true,
+    rendering_method: 'gl_compatibility',
+    rendering_driver: 'opengl3',
+    window_mode: 'windowed',
+    disable_vsync: true,
+  }, { signal: undefined })
+  assert.equal(launched[0].opts.mute, true)
+  assert.equal(launched[0].opts.rendering_method, 'gl_compatibility')
+  assert.equal(launched[0].opts.rendering_driver, 'opengl3')
+  assert.equal(launched[0].opts.window_mode, 'windowed')
+  assert.equal(launched[0].opts.disable_vsync, true)
+})
+
 test('godot_stop_project 透传 graceful / grace_ms 并返回 exit_report', async () => {
   const calls = []
   const report = { exit_method: 'graceful', exit_code: 0, clean_shutdown: true }

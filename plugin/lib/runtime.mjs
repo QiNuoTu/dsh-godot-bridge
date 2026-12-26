@@ -305,6 +305,12 @@ export function createRuntime(ctx, config, opts) {
     if (launch.max_fps !== undefined) applied.max_fps = launch.max_fps
     if (launch.movie_path) applied.movie_path = launch.movie_path
     if (userDataDir) applied.user_data_dir = userDataDir
+    if (launch.mute === true) applied.mute = true
+    if (launch.rendering_method) applied.rendering_method = launch.rendering_method
+    if (launch.rendering_driver) applied.rendering_driver = launch.rendering_driver
+    if (launch.window_mode) applied.window_mode = launch.window_mode
+    if (launch.audio_driver) applied.audio_driver = launch.audio_driver
+    if (launch.disable_vsync === true) applied.disable_vsync = true
     let handle
     try {
       handle = subprocess.spawn({

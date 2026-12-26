@@ -98,6 +98,45 @@ export function normalizeLaunchOptions(input) {
     if (typeof raw.user_data_dir !== 'string') return { ok: false, error: 'user_data_dir must be a directory path string' }
     out.user_data_dir = raw.user_data_dir.trim()
   }
+  if (raw.mute !== undefined && raw.mute !== null) {
+    if (typeof raw.mute !== 'boolean') return { ok: false, error: 'mute must be true or false' }
+    out.mute = raw.mute
+  }
+  const renderingMethods = ['forward_plus', 'mobile', 'gl_compatibility']
+  if (raw.rendering_method !== undefined && raw.rendering_method !== null && String(raw.rendering_method).trim() !== '') {
+    const value = String(raw.rendering_method).trim().toLowerCase()
+    if (!renderingMethods.includes(value)) {
+      return { ok: false, error: 'rendering_method must be one of: ' + renderingMethods.join(', ') }
+    }
+    out.rendering_method = value
+  }
+  const renderingDrivers = ['vulkan', 'd3d12', 'opengl3', 'opengl3_angle', 'metal']
+  if (raw.rendering_driver !== undefined && raw.rendering_driver !== null && String(raw.rendering_driver).trim() !== '') {
+    const value = String(raw.rendering_driver).trim().toLowerCase()
+    if (!renderingDrivers.includes(value)) {
+      return { ok: false, error: 'rendering_driver must be one of: ' + renderingDrivers.join(', ') }
+    }
+    out.rendering_driver = value
+  }
+  const windowModes = ['windowed', 'fullscreen', 'maximized']
+  if (raw.window_mode !== undefined && raw.window_mode !== null && String(raw.window_mode).trim() !== '') {
+    const value = String(raw.window_mode).trim().toLowerCase()
+    if (!windowModes.includes(value)) {
+      return { ok: false, error: 'window_mode must be one of: ' + windowModes.join(', ') }
+    }
+    out.window_mode = value
+  }
+  const audioDrivers = ['Dummy', 'WASAPI', 'PulseAudio', 'ALSA', 'CoreAudio', 'JACK']
+  if (raw.audio_driver !== undefined && raw.audio_driver !== null && String(raw.audio_driver).trim() !== '') {
+    const value = String(raw.audio_driver).trim()
+    const match = audioDrivers.find((name) => name.toLowerCase() === value.toLowerCase())
+    if (!match) return { ok: false, error: 'audio_driver must be one of: ' + audioDrivers.join(', ') }
+    out.audio_driver = match
+  }
+  if (raw.disable_vsync !== undefined && raw.disable_vsync !== null) {
+    if (typeof raw.disable_vsync !== 'boolean') return { ok: false, error: 'disable_vsync must be true or false' }
+    out.disable_vsync = raw.disable_vsync
+  }
   return { ok: true, options: out }
 }
 
@@ -141,6 +180,14 @@ export function buildLaunchArgv(godotPath, projectPath, opts) {
   if (launch.fixed_fps !== undefined) argv.push('--fixed-fps', String(launch.fixed_fps))
   if (launch.max_fps !== undefined) argv.push('--max-fps', String(launch.max_fps))
   if (launch.movie_path) argv.push('--write-movie', launch.movie_path)
+  if (launch.rendering_method) argv.push('--rendering-method', launch.rendering_method)
+  if (launch.rendering_driver) argv.push('--rendering-driver', launch.rendering_driver)
+  if (launch.window_mode === 'fullscreen') argv.push('--fullscreen')
+  else if (launch.window_mode === 'maximized') argv.push('--maximized')
+  else if (launch.window_mode === 'windowed') argv.push('--windowed')
+  if (launch.disable_vsync === true) argv.push('--disable-vsync')
+  if (launch.mute === true || launch.audio_driver === 'Dummy') argv.push('--audio-driver', 'Dummy')
+  else if (launch.audio_driver) argv.push('--audio-driver', launch.audio_driver)
   if (options.scene) argv.push(String(options.scene))
   if (launch.user_args.length > 0) {
     // Godot stops parsing engine options at `--`; OS.get_cmdline_user_args() reads the rest.

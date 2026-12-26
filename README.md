@@ -2,7 +2,7 @@
 
 # dsh-godot-bridge
 
-[![version](https://img.shields.io/badge/version-0.3.0-58a6ff?style=flat-square)](https://github.com/QiNuoTu/dsh-godot-bridge/releases)
+[![version](https://img.shields.io/badge/version-0.4.0-58a6ff?style=flat-square)](https://github.com/QiNuoTu/dsh-godot-bridge/releases)
 [![DSH](https://img.shields.io/badge/DSH-0.3.0%20~%200.4.0-1f6feb?style=flat-square)](https://github.com/deepseek-ai/deepseek-harness)
 [![Godot](https://img.shields.io/badge/Godot-4.8-478cbf?style=flat-square&logo=godotengine&logoColor=white)](https://godotengine.org)
 [![license](https://img.shields.io/badge/license-MIT-3fb950?style=flat-square)](LICENSE)
@@ -63,6 +63,8 @@ dsh plugin --profile web add github:QiNuoTu/dsh-godot-bridge
 > 从 0.1.x 升到 0.2.0 时同样要重启 DSH：DSH 侧要从 0.2.2/0.2.3 升到 0.3.0，插件的注册方式也换了一套（见上面的黄色说明）。工具名、参数、返回值都没变，技能与开关行为也没变。
 >
 > 从 0.2.x 升到 0.3.0 后重启 DSH 并重新 `godot_run_project`：协议升到 8，旧实例会被明确拒绝并重写 `autoload/mcp_interaction_server.gd`。新增的 `godot_run_sequence` / `godot_profile` 两个工具与其他既有工具一样受技能门禁管理；既有工具与命令保持兼容。
+>
+> 0.3.0 升到 0.4.0：重启 DSH 并重新 `godot_run_project` 重写 autoload 即可；协议仍是 8，工具名与既有参数不变。`godot_command` 新增 `wait_for` / `state` / `ui` / `clip` 四条命令，并在 `pause_game` / `step_frames` / `await_signal` / `key_press` / `screenshot` / `capture_sequence` / `get_scene_tree` / `profile` / `run_sequence` 上增加可选参数（旧的调用方式与回执字段保持兼容）。
 
 ## 工具
 
@@ -128,7 +130,7 @@ dsh plugin --profile web add github:QiNuoTu/dsh-godot-bridge
 
 ### 覆盖范围
 
-命令总量 119 条可调用命令（56 条带 action 分支 + 63 条直连；服务端索引共 120 条，另含内部 `get_instance_info`），按域验证：
+命令总量 123 条可调用命令（60 条带 action 分支 + 63 条直连；服务端索引共 124 条，另含内部 `get_instance_info`），按域验证：
 
 **2D**：场景树 / UI / 性能查询、键盘与鼠标注入、触屏、属性读写、方法调用、`eval`、场景实例化与切换、物理帧步进、信号、组与类搜索。
 
@@ -218,6 +220,27 @@ dsh plugin --profile web add github:QiNuoTu/dsh-godot-bridge
 
 验证：`npm test` **203 条全部通过**（新增 `launch-options` / `exit-report` / `sequence-tool` 三组）；`npm run check` 通过；本机 **Godot 4.8.stable** 实跑验证了：优雅退出（游戏 `NOTIFICATION_WM_CLOSE_REQUEST` 清理日志进入 `exit_report`）、verbose 下泄漏对象/资源名与退出阶段日志、`grace_ms` 超时强制终止、带 `leak` 用户参数与 `resolution` / `verbose` 启动、`user_data_dir` 隔离（`get_instance_info.user_dir` 落在隔离根内）、`step_frames` 5 帧恰好推进 5 帧、暂停态 `capture_sequence`、`record_video` + manifest、`profile` JSON/CSV、`ui_regions` 真实鼠标点击落到自定义 `_input`、`run_sequence` 断言/捕获/运行时 `SCRIPT ERROR` 检查、`capture_on_event` 条件/带参信号/超时/取消，以及 `--write-movie` 录出 AVI（注意 `--write-movie` 需要窗口渲染，`--headless` 下 Godot 的 dummy 渲染器会崩溃）。
 
+### 第六轮：合并 codex 下游分支的重要能力（0.4.0）
+
+从独立下游仓库 `codex-godot-bridge` 中筛选出对 AI 驱动游戏测试价值最高、且能落在本插件「Node 工具层 + 单文件 autoload」架构里的改进，忽略其 Codex/stdio 传输层与桌面隔离实现：
+
+| 能力 | 实现 |
+|---|---|
+| 冻结仍会动的常驻节点 | `pause_game` 新增 `action:"inspect"`（列出 `ALWAYS/WHEN_PAUSED` 节点、回调与系统统计，可带 `watch` 观察前后值）、`action:"freeze"`（在 `root_path`/`node_paths` 范围内临时把可处理节点改为 `PAUSABLE`，可选 `particles` 压住 GPU 粒子 `speed_scale`、`tweens` 暂停场景 Tween；桥服务与根 Window 永不被改）、`action:"thaw"`（恢复冻结前的暂停状态）与 `action:"resume"`；`step_frames` 在冻结态下临时还原处理模式、推进精确帧后重新冻结，并报告 `interrupted`/`pause_after` |
+| 信号当帧暂停与条件等待 | `await_signal` 新增 `pause_on_emit:true` 与 `freeze:{...}`：信号发出当帧暂停（并可选深度冻结），`await_signal_poll` 回传冻结结果；新命令 `wait_for` 支持节点存在性、属性比较（`eq/ne/gt/gte/lt/lte/between/contains/changed/approx`、嵌套 `path`、`stable_frames`、`timeout_ms`、`pause_on_match`/`freeze`）以及等待 `await_signal` token |
+| 属性快照与恢复 | 新命令 `state`：`save` 保存最多 24 个显式场景属性（标量/向量/颜色/变换），`diff`/`restore` 对比与写回（仅同一场景实例、先全量校验再写入、写后复读检测 setter 副作用），`list`/`drop` 管理（最多保留 8 份） |
+| 标准 Control 语义操作 | 新命令 `ui`：`list`/`click`/`set_text`/`set_value`/`toggle`/`select`；按文字/名称/类型/路径定位，点击前用真实 hover 校验目标，或传 `uv:{x,y}` 点击自绘 HUD；返回控件中心、可见/禁用/可交互状态与遮挡来源 |
+| 第一人称组合输入 | `key_press` 新增和弦模式：`keys`/`actions` 多键组合、`look:{x,y}` 整段视角位移、`look_space`、`hold_frames`、`frame_type` 与 `step:true`（暂停态步进注入）；自动释放并拒绝重复/已按住的输入 |
+| 事件前后短片 | 新命令 `clip`（`arm`/`trigger`/`status`/`save`/`cancel`）：滚动缓存 `pre_frames` 帧，信号或手动触发后保留 `post_frames` 帧，`prime:true` 先填满前帧；`save` 在引擎内编码 JPEG 并封装为静音 MJPEG AVI（不覆盖已有文件，支持 `fps`/`quality`、`max_width`/`max_height`/`region`） |
+| 截图对比与像素探针 | `screenshot` 新增 `probes:[{x,y}]`（裁剪/缩放前读取源像素 RGBA8）、`compare_to` 与 `pixel_tolerance`（输出变化像素数/比例、平均与最大通道差；`region` 裁剪时自动裁剪同源参考图）；`capture_sequence` 新增 `layout:"sheet"` + `columns` 生成联系表及 `compare` 首尾帧对比 |
+| 场景树紧凑视图与快照 | `get_scene_tree` 新增紧凑模式（`format:"compact"/"objects"/"summary"`、`properties` 最多 12 列、`group`/`path`/`name`/`type` 过滤、`limit`/`offset` 分页、`truncated`/`next_offset`），并支持 `snapshot` 命名快照与 `compare_to` 行级差异（新增/删除/列变化，`diff_limit`） |
+| 性能时间线 | `profile` 新增 `mark` 事件与 `events:true`（记录命令、监听到的信号与 clip 触发）；`threshold_ms`/`slow_frames`；`top` 别名；`snapshot`/`compare_to` 基线差值；JSON/CSV 导出包含事件 |
+| 序列内复用任意命令 | `run_sequence` 新增 `{command, params}` 通用步骤，可直接串联 `ui`/`state`/`wait_for`/`pause_game`/`step_frames`/`clip`/`profile` 等命令（禁止嵌套 `batch`/`run_sequence`） |
+| eval 稳定性与缩进 | eval 改为 96 槽编译池复用（每次执行仍新建独立 Node，避免重复编译累积脚本引用）；纯空格缩进自动归一化为 tab，真正混用 tab+空格才拒绝 |
+| 启动选项与日志诊断 | `godot_run_project` 新增 `mute`/`audio_driver`、`rendering_method`/`rendering_driver`、`window_mode`、`disable_vsync`；`godot_get_debug_output(format:"summary")` 把原始日志归类为带计数、文件行号与调用栈的 issues（支持 `severity`/`limit`/`stack_depth`/`offset` 与 `scope:"incremental"|"all"`） |
+
+验证：`npm test` **217 条全部通过**（新增 `diagnostics` / `merge-v040` 两组，并扩充 `launch-options`）；`npm run check` 通过；本机 **Godot 4.8.stable** 实跑验证了：深度冻结阻止 `ALWAYS` 节点并在 `step_frames` 下精确推进、`wait_for` 条件/嵌套路径/超时/冻结、`await_signal` 信号当帧冻结、`ui` 文字点击/输入/滑块/开关/下拉/`uv` 点击、`key_press` 和弦与视角位移、`state` 保存-对比-恢复、`get_scene_tree` 紧凑视图/分页/过滤/快照差异、`screenshot` 探针/对比/裁剪、`capture_sequence` 拼图与对比、`clip` 信号触发并保存可解析的 MJPEG AVI、`profile` 事件/标记/基线差值/JSON/CSV、`run_sequence` 通用命令步骤、`eval` 空格缩进与混用拒绝。
+
 ### 未覆盖
 
 `multiplayer` 的完整双向互通（服务端 ↔ 客户端）、`rpc`、导出分支、XR 与移动端、长时间稳定性（单轮最长约 50 分钟）、编辑器内运行与独立运行的行为差异。
@@ -256,7 +279,7 @@ dsh plugin --profile web add github:QiNuoTu/dsh-godot-bridge
 
 ```bash
 npm run check     # 插件契约检查
-npm test          # 回归测试（参数封装 + await_signal + 激活门禁 + 批量命令 + 路径/截图/eval 运行时 + 启动参数/退出报告/序列工具 + JSON/校验/工程生成，共 203 条）
+npm test          # 回归测试（参数封装 + await_signal + 激活门禁 + 批量命令 + 路径/截图/eval 运行时 + 启动参数/退出报告/序列工具 + 日志诊断/0.4.0 合并 + JSON/校验/工程生成，共 217 条）
 npm run docs:params   # 从服务端源码重新生成命令/动作索引
 
 # 需要本机 Godot 的实机回归（信号参数传递；本项目在 4.8 上验证）
