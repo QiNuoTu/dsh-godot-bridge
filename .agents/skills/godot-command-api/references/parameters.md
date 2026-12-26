@@ -71,6 +71,16 @@
 | `get` | `id` · `name` |
 | `click` | `id` · `name` · `mode` · `button` |
 
+### `pause`
+
+| action | 该动作读取的键 |
+| --- | --- |
+| `inspect` | — |
+| `freeze` | — |
+| `thaw` | — |
+| `resume` | — |
+| `pause` | — |
+
 ### `play_animation`
 
 | action | 该动作读取的键 |
@@ -512,15 +522,16 @@
 | command | 读取的键 |
 | --- | --- |
 | `batch` | `commands` |
-| `screenshot` | `save_path` · `return_image` · `format` · `quality` · `width` · `height` · `scale` · `region` · `async` · `probes` · `compare_to` · `pixel_tolerance` |
+| `screenshot` | `save_path` · `return_image` · `format` · `quality` · `width` · `height` · `scale` · `max_width` · `max_height` · `region` · `async` · `probes` · `compare_to` · `pixel_tolerance` |
 | `click` | `x` · `y` · `button` · `world_position` · `node_path` |
 | `key_press` | `action` · `key` · `pressed` · `route` · `keys` · `actions` · `hold_frames` · `look` · `look_space` · `step` · `frame_type` |
 | `eval` | `code` |
 | `wait` | `frames` · `frame_type` · `physics` |
 | `quit` | `graceful` · `delay_frames` · `fallback_frames` · `exit_code` |
 | `step_frames` | `frames` · `frame_type` · `physics` · `pause_after` |
+| `step` | `frames` · `frame_type` · `physics` · `pause_after` |
 | `wait_for` | `token` · `node_path` · `property` · `timeout_ms` · `frame_type` · `stable_frames` · `pause_on_match` · `freeze` · `exists` · `op` · `value` · `path` · `min` · `max` · `tolerance` · `relative_tolerance` |
-| `capture_sequence` | `frames` · `count` · `every` · `interval` · `save_dir` · `prefix` · `format` · `quality` · `width` · `height` · `scale` · `region` · `step` · `physics` · `layout` · `columns` · `compare` · `pixel_tolerance` |
+| `capture_sequence` | `frames` · `count` · `every` · `interval` · `save_dir` · `sheet_path` · `prefix` · `format` · `quality` · `width` · `height` · `scale` · `max_width` · `max_height` · `region` · `step` · `physics` · `layout` · `columns` · `compare` · `pixel_tolerance` |
 | `record_video` | `frames` · `save_dir` · `prefix` · `format` · `quality` · `width` · `height` · `scale` · `region` · `step` · `list_files` |
 | `capture_on_event` | `condition` · `node_path` · `signal_name` · `save_dir` · `prefix` · `format` · `quality` · `width` · `height` · `scale` · `region` · `post_frames` · `max_captures` · `cooldown_frames` · `timeout_frames` · `timeout_seconds` · `base_path` · `physics` |
 | `capture_on_event_poll` | `token` · `cancel` · `remove` |
@@ -535,7 +546,6 @@
 | `instantiate_scene` | `scene_path` · `parent_path` |
 | `remove_node` | `node_path` |
 | `change_scene` | `scene_path` |
-| `pause` | `paused` |
 | `get_performance` | — |
 | `get_instance_info` | — |
 | `connect_signal` | `node_path` · `signal_name` · `target_path` · `method` |

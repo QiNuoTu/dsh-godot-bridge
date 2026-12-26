@@ -17,10 +17,14 @@
  * 可变状态全部来自 state.mjs 的 live binding，因此跨模块读取永远是最新值。
  */
 
-import { existsSync, readFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { randomUUID } from 'node:crypto'
+import { tmpdir } from 'node:os'
+import { dirname, isAbsolute, join, resolve as resolvePath } from 'node:path'
+import { summarizeOutput } from './diagnostics.mjs'
+import { inspectMovie } from './movie.mjs'
 import {
-  buildLaunchArgv,
+  buildLauncherArgv,
   classifyDebuggerExit,
   debuggerNote,
   debuggerRecoveryPlan,
@@ -118,12 +122,26 @@ export function createRuntime(ctx, config, opts) {
   // ── 4. 进程与端口管理 ────────────────────────────────────────────────────
   async function waitForGame(signal, maxMs, port) {
     const start = Date.now()
-    await ctx.timeout(1500)
+    let markerSeen = false
     while (Date.now() - start < maxMs) {
       if (signal && signal.aborted) return false
-      const resp = await runGameCommand('get_performance', {}, 4000, signal, port)
-      if (resp && !resp.error) return true
-      await ctx.timeout(800)
+      const state = godot
+      if (!state || !state.handle) return false
+      if (handleExited(state.handle)) return false
+      let text = ''
+      try {
+        if (state.handle.collected && state.handle.collected.stdout) text = state.handle.collected.stdout.readFrom(0).text || ''
+      } catch (e) {}
+      if (/^GODOTTCP_READY \d+\r?$/m.test(text)) { markerSeen = true; break }
+      await ctx.timeout(40)
+    }
+    if (!markerSeen) return false
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try {
+        const resp = await runGameCommand('get_performance', {}, 4000, signal, port)
+        if (resp && !resp.error) return true
+      } catch (e) {}
+      await ctx.timeout(120)
     }
     return false
   }
@@ -280,62 +298,207 @@ export function createRuntime(ctx, config, opts) {
     }
   }
 
-  // 在具体端口上启动一个 Godot 进程（受管、归我们所有）。
+  // ── 启动辅助：非侵入 launcher / 独立存档目录 / Windows 私有桌面 ────────
+  let profileRoot = null
+  const sessionProfileDirs = new Map()
+  const tempProfileDirs = new Set()
+
+  function dataRootEnv(root) {
+    mkdirSync(root, { recursive: true })
+    const env = {}
+    const sub = (name) => { const dir = join(root, name); mkdirSync(dir, { recursive: true }); return dir }
+    if (process.platform === 'win32') {
+      env.APPDATA = sub('roaming')
+      env.LOCALAPPDATA = sub('local')
+    } else if (process.platform === 'darwin') {
+      env.HOME = root
+    } else {
+      env.XDG_CACHE_HOME = sub('cache')
+      env.XDG_DATA_HOME = sub('data')
+      env.XDG_CONFIG_HOME = sub('config')
+    }
+    return env
+  }
+
+  async function resolveUserProfile(launch, projectPath, exec) {
+    if (launch.user_data === 'shared') return { env: {}, mode: 'shared', dir: null, cleanupOnExit: null }
+    if (launch.user_data_dir) {
+      let raw = String(launch.user_data_dir)
+      if (!isAbsolute(raw)) {
+        const resolved = await resolveProjectPath(raw, exec)
+        if (resolved) raw = resolved
+      }
+      const root = resolvePath(raw)
+      mkdirSync(root, { recursive: true })
+      return { env: dataRootEnv(root), mode: 'persistent', dir: root, cleanupOnExit: null }
+    }
+    if (!profileRoot) profileRoot = mkdtempSync(join(tmpdir(), 'godottcp-profile-'))
+    if (launch.user_data === 'fresh') {
+      const root = mkdtempSync(join(profileRoot, 'run-'))
+      tempProfileDirs.add(root)
+      return { env: dataRootEnv(root), mode: 'fresh', dir: root, cleanupOnExit: root }
+    }
+    const key = normalizeAbs(projectPath) || projectPath
+    if (!sessionProfileDirs.has(key)) sessionProfileDirs.set(key, mkdtempSync(join(profileRoot, 'session-')))
+    const root = sessionProfileDirs.get(key)
+    return { env: dataRootEnv(root), mode: 'session', dir: root, cleanupOnExit: null }
+  }
+
+  function cleanupProfileDir(dir) {
+    if (!dir) return
+    try { rmSync(dir, { recursive: true, force: true }) } catch (e) {}
+    tempProfileDirs.delete(dir)
+  }
+
+  ctx.effect(function () {
+    return function () {
+      for (const dir of tempProfileDirs) cleanupProfileDir(dir)
+      if (profileRoot) {
+        try { rmSync(profileRoot, { recursive: true, force: true }) } catch (e) {}
+        profileRoot = null
+      }
+      sessionProfileDirs.clear()
+    }
+  })
+
+  function windowsArgument(value) {
+    return '"' + String(value).replace(/(\\*)"/g, '$1$1\\"').replace(/\\+$/g, (tail) => tail + tail) + '"'
+  }
+
+  function normalizeScenePath(scene) {
+    if (!scene) return ''
+    const raw = String(scene).trim()
+    if (!raw) return ''
+    if (/^(res|uid):\/\//.test(raw)) return raw
+    return 'res://' + raw.replace(/^\.?[\\/]/, '').replace(/\\/g, '/')
+  }
+
+  // 在具体端口上启动一个 Godot 进程（受管、归我们所有）。不修改工程文件：
+  // 通过外部 launch.gd（--script）挂载随包交互服务器并切换场景。
   async function spawnOwnInstance(gp, projectPath, port, opts, exec, extra) {
     const norm = normalizeLaunchOptions(opts)
     if (!norm.ok) return { error: norm.error }
     const launch = norm.options
     const token = newToken()
     const debugMode = opts.debug === true
-    const argv = buildLaunchArgv(gp, projectPath, Object.assign({}, opts, launch))
-    let userDataDir = launch.user_data_dir || ''
-    if (userDataDir) {
-      if (typeof resolveProjectPath === 'function') {
-        const resolved = await resolveProjectPath(userDataDir, exec)
-        if (resolved) userDataDir = resolved
-      }
-      await ensureDir(userDataDir)
+    const headless = launch.headless === true
+    const background = !headless && (launch.background ?? (process.platform === 'win32'))
+    if (background && process.platform !== 'win32') {
+      return { error: 'background mode requires Windows. Set background:false or headless:true.' }
     }
+    if (launch.background === true && headless) return { error: 'headless runs cannot use background:true' }
+    const mute = headless || launch.mute === true || launch.audio_driver === 'Dummy' || (background && !launch.audio_driver && launch.mute !== false)
+    let maxFps = launch.max_fps
+    if (maxFps === undefined && (background || headless)) maxFps = 60
+
+    // 录像：解析工作区相对路径、建父目录、拒绝覆盖已有文件。
+    let movie = null
+    const builderOpts = { ...opts }
+    const rawMoviePath = launch.movie ? launch.movie.path : launch.movie_path
+    if (rawMoviePath) {
+      let moviePath = String(rawMoviePath)
+      if (!isAbsolute(moviePath)) {
+        const root = (await getWorkspaceRoot(exec)) || projectPath
+        moviePath = resolvePath(root, moviePath)
+      } else moviePath = resolvePath(moviePath)
+      if (existsSync(moviePath)) {
+        return { error: 'Movie file already exists: ' + moviePath, hint: 'Pass a new path for each recording; existing files are never overwritten.' }
+      }
+      try { mkdirSync(dirname(moviePath), { recursive: true }) } catch (e) {
+        return { error: 'Could not create movie directory for ' + moviePath + ': ' + String((e && e.message) || e) }
+      }
+      if (launch.movie) {
+        movie = { ...launch.movie, path: moviePath }
+        builderOpts.movie = movie
+        delete builderOpts.movie_path
+      } else {
+        movie = { path: moviePath, fps: launch.fixed_fps ?? 30, max_frames: null }
+        builderOpts.movie_path = moviePath
+      }
+    }
+    const spawnOpts = { ...builderOpts, mute, ...(maxFps !== undefined ? { max_fps: maxFps } : {}) }
+    if (launch.audio_driver && mute && launch.audio_driver !== 'Dummy') spawnOpts.audio_driver = 'Dummy'
+
+    let profile
+    try {
+      profile = await resolveUserProfile(launch, projectPath, exec)
+    } catch (e) {
+      return { error: 'Could not prepare user data directory: ' + String((e && e.message) || e) }
+    }
+    const sceneEnv = normalizeScenePath(opts.scene)
+    const launcherPath = join(assetDir, 'launch.gd')
+    const argv = buildLauncherArgv(gp, projectPath, spawnOpts, launcherPath)
+    if (!existsSync(launcherPath)) return { error: 'Bridge launcher missing: ' + launcherPath }
+
     const applied = {}
     if (launch.verbose) applied.verbose = true
     if (launch.user_args.length > 0) applied.user_args = launch.user_args
     if (launch.resolution) applied.resolution = launch.resolution
     if (launch.position) applied.position = launch.position
     if (launch.fixed_fps !== undefined) applied.fixed_fps = launch.fixed_fps
-    if (launch.max_fps !== undefined) applied.max_fps = launch.max_fps
-    if (launch.movie_path) applied.movie_path = launch.movie_path
-    if (userDataDir) applied.user_data_dir = userDataDir
-    if (launch.mute === true) applied.mute = true
+    if (maxFps !== undefined) applied.max_fps = maxFps
+    if (movie) applied.movie = { path: movie.path, fps: movie.fps, max_frames: movie.max_frames }
+    if (launch.user_data) applied.user_data = launch.user_data
+    if (launch.user_data_dir) applied.user_data_dir = launch.user_data_dir
+    if (mute) applied.mute = true
+    else if (launch.mute === false) applied.mute = false
+    if (launch.background !== undefined) applied.background = launch.background
+    if (headless) applied.headless = true
     if (launch.rendering_method) applied.rendering_method = launch.rendering_method
     if (launch.rendering_driver) applied.rendering_driver = launch.rendering_driver
     if (launch.window_mode) applied.window_mode = launch.window_mode
-    if (launch.audio_driver) applied.audio_driver = launch.audio_driver
+    if (launch.audio_driver) applied.audio_driver = mute && launch.audio_driver !== 'Dummy' ? 'Dummy' : launch.audio_driver
+    if (launch.audio_latency_ms !== undefined) applied.audio_latency_ms = launch.audio_latency_ms
     if (launch.disable_vsync === true) applied.disable_vsync = true
+
+    const childEnv = {
+      GODOT_BRIDGE_PORT: String(port),
+      GODOT_BRIDGE_TOKEN: token,
+      GODOT_BRIDGE_SCENE: sceneEnv,
+      ...launchEnv(opts.debug === true),
+      ...profile.env,
+    }
+    const stdio = {
+      stdin: debugMode ? 'pipe' : 'ignore',
+      stdout: { collect: { maxBytes: 4 * 1024 * 1024, spill: { maxBytes: 32 * 1024 * 1024 } } },
+      stderr: { collect: { maxBytes: 4 * 1024 * 1024, spill: { maxBytes: 32 * 1024 * 1024 } } },
+    }
     let handle
+    let helper = null
     try {
-      handle = subprocess.spawn({
-        argv: argv,
-        cwd: projectPath,
-        env: {
-          GODOT_BRIDGE_PORT: String(port),
-          GODOT_BRIDGE_TOKEN: token,
-          ...launchEnv(opts.debug === true),
-          ...userDataEnv(userDataDir),
-        },
-        stdio: {
-          // 诊断模式保留 stdin 管道，让看门狗能写 "quit"；默认实例没有
-          // 调试器，完全不需要 stdin。
-          stdin: debugMode ? 'pipe' : 'ignore',
-          stdout: { collect: { maxBytes: 4 * 1024 * 1024, spill: { maxBytes: 32 * 1024 * 1024 } } },
-          stderr: { collect: { maxBytes: 4 * 1024 * 1024, spill: { maxBytes: 32 * 1024 * 1024 } } },
-        },
-        graceMs: 3000,
-        signal: exec.signal,
-      })
+      if (background) {
+        const ticket = randomUUID()
+        const configDir = mkdtempSync(join(tmpdir(), 'godot-bridge-desktop-'))
+        const configFile = join(configDir, 'launch.json')
+        writeFileSync(configFile, JSON.stringify({ cursorGuard: { exe: gp, line: argv.map(windowsArgument).join(' '), owner: process.pid, ticket } }), 'utf8')
+        const shellDir = join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0')
+        const helperArgv = [join(shellDir, 'powershell.exe'), '-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', join(assetDir, 'windows', 'desktop.ps1'), configFile]
+        helper = { ticket, configDir, cleanup: function () { try { rmSync(configDir, { recursive: true, force: true }) } catch (e) {} } }
+        handle = subprocess.spawn({
+          argv: helperArgv,
+          cwd: projectPath,
+          env: childEnv,
+          stdio: stdio,
+          graceMs: 3000,
+          signal: exec.signal,
+        })
+      } else {
+        handle = subprocess.spawn({
+          argv: argv,
+          cwd: projectPath,
+          env: childEnv,
+          stdio: stdio,
+          graceMs: 3000,
+          signal: exec.signal,
+        })
+      }
     } catch (e) {
+      if (helper) helper.cleanup()
+      if (profile && profile.cleanupOnExit) cleanupProfileDir(profile.cleanupOnExit)
       return { error: 'failed to spawn Godot: ' + (e && e.message) }
     }
     setLastExitReport(null)
+    const launchArgs = { ...opts, project_path: projectPath }
     setGodot({
       handle: handle,
       outOffset: 0,
@@ -348,6 +511,16 @@ export function createRuntime(ctx, config, opts) {
       externalPid: null,
       startedAt: Date.now(),
       launchOptions: applied,
+      launchArgs: launchArgs,
+      gamePid: null,
+      helperPid: handle.pid ?? null,
+      helper: helper,
+      background: background,
+      headless: headless,
+      movie: movie,
+      profileDir: profile.cleanupOnExit,
+      userDataMode: profile.mode,
+      userDataDir: profile.dir,
     })
     const ready = await waitForGame(exec.signal, opts.wait_ms || 20000, port)
     let debuggerWatch = null
@@ -361,6 +534,14 @@ export function createRuntime(ctx, config, opts) {
         if (handle.collected && handle.collected.stderr) err = handle.collected.stderr.readFrom(0).text || ''
       } catch (e) {}
       diagnosis = diagnoseCrash(out, err)
+      if (!diagnosis && background) {
+        diagnosis = {
+          diagnosis: 'background-launch-failed',
+          hint: 'Private Windows desktop launch failed. Check Windows PowerShell, .NET Add-Type and window station/desktop permissions (see stderr), or use headless:true for logic tests / background:false to show a visible window.',
+          ...(err.trim() ? { stderr_tail: err.slice(-1500) } : {}),
+          ...(out.trim() ? { stdout_tail: out.slice(-600) } : {}),
+        }
+      }
     }
     const debugNote = debuggerNote(debugMode)
     const logWarning = debugMode ? await userLogWarning(projectPath) : null
@@ -389,17 +570,36 @@ export function createRuntime(ctx, config, opts) {
             debugger: { quit_written: debuggerWatch.wroteQuit, input: debuggerWatch.quitInput, killed: classified.killed },
           }
         })()
+    let gamePid = null
+    let info = null
+    if (ready && debuggerWatch === null) {
+      try { info = await runGameCommand('get_instance_info', {}, 4000, exec.signal, port) } catch (e) {}
+      const hostMatch = /^GODOTTCP_HOST \S+ (\d+)\r?$/m.exec(scriptErrorText)
+      gamePid = (info && Number.isFinite(Number(info.pid)) ? Number(info.pid) : null) || (hostMatch ? Number(hostMatch[1]) : null) || handle.pid
+      if (godot !== null) {
+        godot.gamePid = gamePid
+        if (info && info.user_dir) godot.userDataDir = info.user_dir
+      }
+    }
     return {
-      pid: handle.pid,
+      pid: gamePid || handle.pid,
       project_path: projectPath,
       godot_path: gp,
       scene: opts.scene || null,
-      autoload: opts.autoload,
+      launch_mode: 'launcher',
       game_ready: ready && debuggerWatch === null,
       managed: true,
       external: false,
       port: port,
       debug: debugMode,
+      headless: headless,
+      background: background,
+      mute: mute,
+      max_fps: maxFps,
+      ...(background ? { window_isolation: 'private_desktop', cursor_isolation: 'restricted_window_station' } : {}),
+      ...(profile.mode === 'shared' ? {} : { user_data: profile.mode, user_data_dir: profile.dir }),
+      ...(info && info.window_size ? { window_size: info.window_size } : {}),
+      ...(movie ? { movie: { ...movie } } : {}),
       ...(Object.keys(applied).length > 0 ? { launch_options: applied } : {}),
       ...(scriptErrorHint ? { hint: scriptErrorHint } : {}),
       ...(debugNote ? debugNote : {}),
@@ -425,19 +625,18 @@ export function createRuntime(ctx, config, opts) {
   // 会显示"接管成功"而实际一条新行为都不生效。宁可明确报错，也不要无声降级。
   // 服务端在 get_instance_info 里上报 `protocol`；加新命令或改返回契约时两边
   // 一起 +1。
-  const PROTOCOL = 8
+  const PROTOCOL = 9
   function requireCurrentProtocol(inst) {
     const proto = Number(inst && inst.protocol)
     if (Number.isFinite(proto) && proto >= PROTOCOL) return null
     return {
-      error: 'The Godot instance answering on this port is running an older McpInteractionServer autoload (protocol '
+      error: 'The Godot instance answering on this port is running an older bridge (protocol '
         + (Number.isFinite(proto) ? String(proto) : 'unknown')
         + '; this plugin requires ' + PROTOCOL + '). Those older builds silently lose real behavior: get_property'
         + ' returns success/null for a missing property, set_property skips type checking, screenshot cannot write'
-        + ' straight to disk with save_path, unknown parameter keys are dropped without a warning, and bake /'
-        + ' http_request / websocket connect report success even when they produced nothing. Stop that instance'
-        + ' (F8 in the editor, or quit in-game) and call godot_run_project again: it rewrites'
-        + ' <project>/autoload/mcp_interaction_server.gd whenever the on-disk copy differs from the shipped one.',
+        + ' straight to disk with save_path, unknown parameter keys are dropped without a warning, and 64-bit ids'
+        + ' lose precision. Stop that instance (F8 in the editor, or quit in-game) and call godot_run_project again;'
+        + ' fresh launches now run the bundled bridge via an external launcher and never edit project files.',
       protocol: Number.isFinite(proto) ? proto : null,
     }
   }
@@ -474,7 +673,7 @@ export function createRuntime(ctx, config, opts) {
         }
       }
       return {
-        error: 'Port ' + wantPort + ' is occupied by a live Godot instance that does not report identity (it is running an older McpInteractionServer autoload). The plugin will not spawn a duplicate over it. Restart that instance with the current autoload, pass godot_run_project(port=<free>) to use another port, or stop the other project first.',
+        error: 'Port ' + wantPort + ' is occupied by a live Godot instance that does not report identity (an older or unrelated bridge). The plugin will not spawn a duplicate over it. Stop that instance, pass godot_run_project(port=<free>) to use another port, or start with an external launcher that reports identity.',
       }
     }
     if (existing && existing.token !== '' && godot && godot.token === existing.token) {
@@ -488,7 +687,7 @@ export function createRuntime(ctx, config, opts) {
         project_path: projectPath,
         godot_path: gp,
         scene: opts.scene || null,
-        autoload: opts.autoload,
+        launch_mode: 'launcher',
         game_ready: true,
         managed: true,
         port: godot.port,
@@ -522,7 +721,7 @@ export function createRuntime(ctx, config, opts) {
           project_path: projectPath,
           godot_path: gp,
           scene: opts.scene || null,
-          autoload: opts.autoload,
+          launch_mode: 'adopted',
           game_ready: true,
           managed: false,
           external: true,
@@ -574,7 +773,7 @@ export function createRuntime(ctx, config, opts) {
           if (r && !r.error) return null
         } catch (e) {}
       }
-      return { error: 'The Godot process is running but the interaction server (127.0.0.1:' + (godot.port || PORT) + ') is not answering; it may have crashed or the McpInteractionServer autoload is missing. Call godot_get_debug_output to diagnose, or godot_run_project to restart (it auto-installs the autoload).' }
+      return { error: 'The Godot process is running but the interaction server (127.0.0.1:' + (godot.port || PORT) + ') is not answering; it may have crashed or the bridge server failed to load. Call godot_get_debug_output to diagnose, or godot_run_project to restart.' }
     }
     // 没有游戏：推导 Godot 项目并自愈式启动。
     // project_path 可以是相对路径（`.` / `./game`）：按 workspace 根解析，
@@ -591,11 +790,9 @@ export function createRuntime(ctx, config, opts) {
       }
     }
     if (!project) {
-      return { error: 'No Godot game is answering on 127.0.0.1:' + PORT + ' and no Godot project is derivable here. Call godot_run_project with the project path to start it (it auto-installs the McpInteractionServer autoload), or pass project_path to this tool.' }
+      return { error: 'No Godot game is answering on 127.0.0.1:' + PORT + ' and no Godot project is derivable here. Call godot_run_project with the project path to start it (it launches through an external non-invasive launcher), or pass project_path to this tool.' }
     }
-    const autoload = await ensureInteractionAutoload(project)
-    if (autoload.status === 'error') return { error: 'autoload setup failed: ' + autoload.reason }
-    const launched = await launchProject(project, { autoload: autoload }, exec)
+    const launched = await launchProject(project, {}, exec)
     if (launched.error) return launched
     if (!launched.game_ready) {
       return { error: 'Started the game but the interaction server did not answer in time; call godot_get_debug_output to diagnose.' }
@@ -1234,12 +1431,10 @@ export function createRuntime(ctx, config, opts) {
   }
 
   /**
-   * 停止插件启动的受管 Godot 实例：
-   *   1. 先发 quit（graceful:true），让游戏通过 NOTIFICATION_WM_CLOSE_REQUEST 清理
-   *      音频/资源后自行退出；
-   *   2. 在 grace_ms 内没退出就 terminate（必要时 kill）并标记 forced；
-   *   3. 无论哪条路径，都解析整个运行期 + 退出阶段的输出，返回 exit_report
-   *      （错误/警告计数、泄漏对象/资源、退出阶段日志、平均帧率等）。
+   * 停止插件启动的受管 Godot 实例（兼容 graceful/grace_ms 与 codex 的 mode/timeout_ms/force_on_timeout）：
+   *   1. 先发 quit（request/graceful），让游戏通过 NOTIFICATION_WM_CLOSE_REQUEST 清理后自行退出；
+   *   2. 在超时内没退出就 terminate（必要时 kill）并标记 forced；force_on_timeout:false 时保留进程并返回 pending；
+   *   3. 收集退出报告、录像校验信息与按类别统计的诊断计数。
    */
   async function stopManagedInstance(exec, options) {
     const state = godot
@@ -1253,18 +1448,38 @@ export function createRuntime(ctx, config, opts) {
       }
     }
     const handle = state.handle
-    const pid = handle && Number.isFinite(handle.pid) ? handle.pid : state.externalPid
+    const pid = state.gamePid || (handle && Number.isFinite(handle.pid) ? handle.pid : state.externalPid)
     const projectPath = state.projectPath
     const opts = options || {}
-    const wantGraceful = opts.graceful !== false
-    const graceMs = Number.isFinite(Number(opts.grace_ms)) && Number(opts.grace_ms) >= 0
-      ? Math.min(Math.round(Number(opts.grace_ms)), 60000)
+    const mode = opts.mode ? String(opts.mode).toLowerCase() : (opts.graceful === false ? 'force' : 'request')
+    const wantGraceful = mode !== 'force' && opts.graceful !== false
+    const graceRaw = opts.timeout_ms !== undefined ? opts.timeout_ms : opts.grace_ms
+    const graceMs = Number.isFinite(Number(graceRaw)) && Number(graceRaw) >= 0
+      ? Math.min(Math.round(Number(graceRaw)), 60000)
       : 3000
+    const forceOnTimeout = opts.force_on_timeout !== false
+    const signal = exec && exec.signal
+    const diagnosticsFromReport = (report) => {
+      const counts = {
+        errors: Number(report?.script_errors || 0) + Number(report?.engine_errors || 0),
+        leaks: Number(report?.leaked_objects || 0) + Number(report?.leaked_resource_count || 0),
+        warnings: Number(report?.warnings || 0),
+      }
+      return { counts, issues: [], healthy: report ? report.clean_shutdown === true : false }
+    }
+    const finishState = async (report) => {
+      const movieInfo = state.movie && state.movie.path ? await inspectMovie(state.movie.path, state.movie) : null
+      if (movieInfo) report.movie = movieInfo
+      setLastExitReport(report)
+      setGodot(null)
+      if (state.helper) state.helper.cleanup()
+      if (state.profileDir) cleanupProfileDir(state.profileDir)
+      return movieInfo
+    }
     if (!handle) {
       setGodot(null)
       return { stopped: true, pid: pid, project_path: projectPath }
     }
-    const signal = exec && exec.signal
     if (handleExited(handle)) {
       const exitCode = exitCodeOf(handle)
       const crashed = typeof exitCode === 'number' && exitCode !== 0
@@ -1275,18 +1490,23 @@ export function createRuntime(ctx, config, opts) {
           : 'The Godot process had already exited before godot_stop_project was called.',
         endedAt: Date.now(),
       })
-      setLastExitReport(report)
-      setGodot(null)
-      return { stopped: true, already_exited: true, pid: pid, project_path: projectPath, exit_code: exitCode ?? null, exit_report: report }
+      const movieInfo = await finishState(report)
+      return { stopped: true, already_exited: true, pid: pid, project_path: projectPath, exit_code: exitCode ?? null, exit_report: report,
+        ...(movieInfo ? { movie: movieInfo } : {}) }
     }
-    const preOutLen = readStreamFull(handle, 'stdout').length
-    const preErrLen = readStreamFull(handle, 'stderr').length
+    let preOutLen = 0
+    let preErrLen = 0
+    try {
+      preOutLen = readStreamFull(handle, 'stdout').length
+      preErrLen = readStreamFull(handle, 'stderr').length
+    } catch (e) {}
     let snapshot = null
     let quitAck = null
     let quitError = null
     if (wantGraceful) {
       try {
-        const resp = await runGameCommand('quit', { graceful: true, delay_frames: 1, fallback_frames: 0 }, 3000, signal)
+        const quitParams = mode === 'quit' ? { graceful: false, delay_frames: 0, fallback_frames: 0 } : { graceful: true, delay_frames: 1, fallback_frames: 0 }
+        const resp = await runGameCommand('quit', quitParams, 3000, signal)
         if (resp && typeof resp === 'object' && !resp.error && resp.success !== false) {
           quitAck = resp
           snapshot = resp.snapshot && typeof resp.snapshot === 'object' ? resp.snapshot : null
@@ -1303,6 +1523,22 @@ export function createRuntime(ctx, config, opts) {
       exited = await waitForHandleExit(handle, Math.max(graceMs, 50), signal)
     }
     if (!exited) {
+      if (!forceOnTimeout) {
+        const currentReport = exitReportFor(state, { exitMethod: 'pending', exitDetail: 'Game still running after timeout; force_on_timeout:false keeps it alive.', endedAt: Date.now() })
+        return {
+          stopped: false,
+          exit_method: mode === 'quit' ? 'timeout_quit' : 'pending',
+          timed_out: true,
+          acknowledged: !!quitAck,
+          pid: pid,
+          project_path: projectPath,
+          exit_code: null,
+          error: 'Game is still running after ' + graceMs + ' ms (force_on_timeout:false). Inspect a pending save or confirmation dialog before retrying.',
+          diagnostics: diagnosticsFromReport(currentReport),
+          exit_report: currentReport,
+          ...(quitError ? { quit_command_error: quitError } : {}),
+        }
+      }
       terminateHandle(handle)
       forced = true
       exited = await waitForHandleExit(handle, 2000, signal)
@@ -1329,6 +1565,9 @@ export function createRuntime(ctx, config, opts) {
     } else if (typeof exitCode === 'number' && exitCode !== 0) {
       exitMethod = 'crashed'
       exitDetail = 'The game exited after the close request with a non-zero exit code ' + exitCode + '.'
+    } else if (mode === 'quit') {
+      exitMethod = 'tree_quit'
+      exitDetail = 'The game exited after a direct quit request (tree.quit); window close cleanup handlers may not have run.'
     } else {
       exitMethod = 'graceful'
       exitDetail = 'The game exited after a graceful close request (NOTIFICATION_WM_CLOSE_REQUEST), so its cleanup handlers ran.'
@@ -1343,23 +1582,85 @@ export function createRuntime(ctx, config, opts) {
       exitCode: exitCode,
     })
     if (wantGraceful && forced && quitError) report.quit_command_error = quitError
-    setLastExitReport(report)
-    setGodot(null)
+    const movieInfo = await finishState(report)
     const result = {
       stopped: true,
       pid: pid,
       project_path: projectPath,
       exit_code: exitCode ?? null,
       graceful_requested: wantGraceful,
+      acknowledged: !!quitAck || exited,
+      exit_method: exitMethod,
+      exit_detail: exitDetail,
+      timed_out: forced,
       exit_report: report,
+      healthy: report.clean_shutdown === true,
+      diagnostics: diagnosticsFromReport(report),
+      ...(movieInfo ? { movie: movieInfo } : {}),
     }
     if (!exited) result.warning = 'The Godot process did not report exit after terminate/kill; it may still be shutting down.'
     return result
   }
 
+  async function launchFromArgs(args, exec) {
+    const raw = args && typeof args === 'object' ? args : {}
+    const projectPath = raw.project_path !== undefined && raw.project_path !== null
+      ? await resolveProjectPath(raw.project_path, exec)
+      : await getWorkspaceRoot(exec)
+    if (!projectPath) return { error: 'project_path is required (workspace root unavailable)' }
+    const projectFile = await readProjectFile(projectPath, 'project.godot')
+    if (projectFile === null) return { error: 'project.godot not found at ' + projectPath }
+    if (raw.restart === true && godot && !godot.external) {
+      try {
+        const stopped = await stopManagedInstance(exec, { graceful: true, grace_ms: 4000 })
+        if (!stopped.stopped && !stopped.already_exited) return { error: stopped.error || 'Could not stop the previous instance for restart' }
+      } catch (e) {}
+    }
+    const opts = { ...raw }
+    delete opts.project_path
+    delete opts.restart
+    return await launchProject(projectPath, opts, exec)
+  }
+
+  function getCurrentInfo() {
+    if (!godot) return null
+    const pid = godot.gamePid ?? godot.externalPid ?? (godot.handle && Number.isFinite(godot.handle.pid) ? godot.handle.pid : null)
+    return {
+      pid,
+      project: godot.projectPath || null,
+      launchArgs: godot.launchArgs ? { ...godot.launchArgs } : null,
+      headless: !!(godot.launchArgs && godot.launchArgs.headless),
+      port: godot.port,
+      external: godot.external === true,
+    }
+  }
+
+  function diagnosticsCounts() {
+    try {
+      if (godot && godot.handle && !handleExited(godot.handle)) {
+        const out = readStreamFull(godot.handle, 'stdout')
+        const err = readStreamFull(godot.handle, 'stderr')
+        const report = summarizeOutput(out, err, { limit: 0 })
+        const counts = report.counts || {}
+        return { errors: Number(counts.errors || 0), leaks: Number(counts.leaks || 0), warnings: Number(counts.warnings || 0) }
+      }
+    } catch (e) {}
+    if (lastExitReport) {
+      return {
+        errors: Number(lastExitReport.script_errors || 0) + Number(lastExitReport.engine_errors || 0),
+        leaks: Number(lastExitReport.leaked_objects || 0) + Number(lastExitReport.leaked_resource_count || 0),
+        warnings: Number(lastExitReport.warnings || 0),
+      }
+    }
+    return { errors: 0, leaks: 0, warnings: 0 }
+  }
+
   return {
     // 进程与实例
     launchProject,
+    launchFromArgs,
+    getCurrentInfo,
+    diagnosticsCounts,
     probeInstance,
     waitForGame,
     debuggerTrapResult,

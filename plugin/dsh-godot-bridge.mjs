@@ -19,7 +19,7 @@
  *   注册表自己持有定义，`set(agent, names)` 声明某个 agent 当下能看到哪些，
  *   入口再把它 include 进 `ctx.tools`。名单由 lib/activation.mjs 决定。
  *
- * 激活：宿主有 `skills` 服务时，「怎么驱动 Godot」的约束按需加载，12 个工具
+ * 激活：宿主有 `skills` 服务时，「怎么驱动 Godot」的约束按需加载，14 个工具
  *   也只在 skill 加载后才对该 agent 可见；没有该服务时退回常驻提示词 +
  *   工具对每个 agent 始终可见。
  *

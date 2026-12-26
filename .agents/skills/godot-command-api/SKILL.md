@@ -106,11 +106,20 @@ whenToUse: 调用 godot_command 前后；遇到命令无响应、参数被忽略
 超时后再 poll 会得到 `{success: true, expired: true}`——那不是错误，是告诉你
 这个 token 已经作废了，需要重新注册。
 
-**升级插件后，正在运行的旧实例不会自动更新。** autoload 是磁盘上的文件，
-重装插件只改文件，不改已经在跑的进程。服务端在 `get_instance_info` 里上报
-`protocol`；插件连到协议过低的实例时会**明确报错**，而不是假装接管成功。
+**升级插件后，正在运行的旧实例不会自动更新。** 服务端在 `get_instance_info`
+里上报 `protocol`；插件连到协议过低的实例时会**明确报错**，而不是假装接管成功。
 遇到它：在编辑器按 F8 停掉运行中的项目（或游戏内退出），再 `godot_run_project`
-一次——它会重写 `autoload/mcp_interaction_server.gd`。
+一次即可。0.2.3 起新实例通过随包 `launch.gd`（`--script`）非侵入启动：不修改
+`project.godot`、不写工程 `autoload`，直接挂载随包最新交互脚本为
+`/root/McpInteractionServer`（若工程曾留有旧 autoload 节点也会在同次运行里替换，
+不碰磁盘文件）。
+
+## 0.2.3 全量合并补充
+
+- **非侵入与隔离启动**：`godot_run_project` 新增 `background`（Windows 默认 `true`，私有非输入桌面 + 光标隔离守卫）、`headless`、`user_data`（`session` 默认 / `fresh` / `shared`）、`user_data_dir`、`game_args`（`user_args` 别名）、`movie:{path,fps,max_frames}` 与 `restart:true`；停止支持 `mode`（`request`/`quit`/`force`）与 `force_on_timeout:false`（返回 `pending`）。
+- **测试计划**：`godot_command({command:"test", params:{steps|plan_path, parameters, blocks, dry_run, failure_context, ...}})` 支持模板展开、`dry_run` 预检、强类型 `assert` 与 `visual` 阈值断言、`restart` 场景重启、失败取证与 `report.json`/产物目录。
+- **上下文预算与精度**：`godot_command` 支持 `detail`、`results`（批量）、`keep_indices`、`max_chars` 截断与 `page` 游标分页（`{path,limit,offset}` 首次，`{cursor,offset,limit}` 续读不重放）。64 位整数输出为十进制字符串，写入可传 `{"$int64":"…"}`。
+- **其它**：`godot_screenshot` 支持 `max_width`/`max_height` 与 `count` 多帧序列/联系表；`godot_profile` 支持 `action:"sample"`（`duration_ms`/`frames`）；命令 `pause`/`step` 为 `pause_game`/`step_frames` 别名。
 
 排查这类"命令发了但服务端没反应"的问题时，注意区分：`await_signal` 的回调
 如果 arity 不足会**静默不触发**（Godot 在 emit 期按参数个数匹配），表现为

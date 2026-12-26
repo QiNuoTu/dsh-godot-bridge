@@ -24,14 +24,18 @@ export function normalizeLaunchOptions(input) {
   if (raw.verbose !== undefined && raw.verbose !== null && typeof raw.verbose !== 'boolean') {
     return { ok: false, error: 'verbose must be true or false' }
   }
-  if (raw.user_args !== undefined && raw.user_args !== null) {
-    if (typeof raw.user_args === 'string') {
-      out.user_args = splitUserArgs(raw.user_args)
-    } else if (Array.isArray(raw.user_args)) {
-      if (!raw.user_args.every((item) => typeof item === 'string' || typeof item === 'number' || typeof item === 'boolean')) {
+  if (raw.user_args !== undefined && raw.user_args !== null && raw.game_args !== undefined && raw.game_args !== null) {
+    return { ok: false, error: 'Choose user_args or game_args, not both' }
+  }
+  const rawUserArgs = raw.user_args !== undefined && raw.user_args !== null ? raw.user_args : raw.game_args
+  if (rawUserArgs !== undefined && rawUserArgs !== null) {
+    if (typeof rawUserArgs === 'string') {
+      out.user_args = splitUserArgs(rawUserArgs)
+    } else if (Array.isArray(rawUserArgs)) {
+      if (!rawUserArgs.every((item) => typeof item === 'string' || typeof item === 'number' || typeof item === 'boolean')) {
         return { ok: false, error: 'user_args must be an array of strings' }
       }
-      out.user_args = raw.user_args.map((item) => String(item))
+      out.user_args = rawUserArgs.map((item) => String(item))
     } else {
       return { ok: false, error: 'user_args must be an array of strings or a space-separated string' }
     }
@@ -94,13 +98,45 @@ export function normalizeLaunchOptions(input) {
     if (typeof raw.movie_path !== 'string') return { ok: false, error: 'movie_path must be a file path string (usually .avi or .png)' }
     out.movie_path = raw.movie_path.trim()
   }
+  if (raw.movie !== undefined && raw.movie !== null) {
+    if (typeof raw.movie !== 'object' || Array.isArray(raw.movie)) return { ok: false, error: 'movie must be an object {path, fps?, max_frames?}' }
+    if (out.movie_path) return { ok: false, error: 'Choose movie or movie_path, not both' }
+    const mp = raw.movie.path
+    if (typeof mp !== 'string' || mp.trim() === '' || !/\.avi$/i.test(mp) || /[\r\n\u0000]/.test(mp)) {
+      return { ok: false, error: 'movie.path must be a workspace .avi path' }
+    }
+    const fps = raw.movie.fps === undefined ? 30 : Number(raw.movie.fps)
+    const maxFrames = raw.movie.max_frames === undefined ? 300 : Number(raw.movie.max_frames)
+    if (!Number.isInteger(fps) || fps < 1 || fps > 120) return { ok: false, error: 'movie.fps must be an integer 1..120' }
+    if (!Number.isInteger(maxFrames) || maxFrames < 20 || maxFrames > 1800) return { ok: false, error: 'movie.max_frames must be an integer 20..1800' }
+    out.movie = { path: mp.trim(), fps, max_frames: maxFrames }
+  }
   if (raw.user_data_dir !== undefined && raw.user_data_dir !== null && String(raw.user_data_dir).trim() !== '') {
     if (typeof raw.user_data_dir !== 'string') return { ok: false, error: 'user_data_dir must be a directory path string' }
     out.user_data_dir = raw.user_data_dir.trim()
   }
+  if (raw.user_data !== undefined && raw.user_data !== null && String(raw.user_data).trim() !== '') {
+    const mode = String(raw.user_data).trim().toLowerCase()
+    if (!['session', 'fresh', 'shared'].includes(mode)) return { ok: false, error: 'user_data must be one of: session, fresh, shared' }
+    out.user_data = mode
+  }
+  if (out.user_data && out.user_data_dir) return { ok: false, error: 'Choose user_data or user_data_dir' }
   if (raw.mute !== undefined && raw.mute !== null) {
     if (typeof raw.mute !== 'boolean') return { ok: false, error: 'mute must be true or false' }
     out.mute = raw.mute
+  }
+  if (raw.headless !== undefined && raw.headless !== null) {
+    if (typeof raw.headless !== 'boolean') return { ok: false, error: 'headless must be true or false' }
+    out.headless = raw.headless
+  }
+  if (raw.background !== undefined && raw.background !== null) {
+    if (typeof raw.background !== 'boolean') return { ok: false, error: 'background must be true or false' }
+    out.background = raw.background
+  }
+  if (raw.audio_latency_ms !== undefined && raw.audio_latency_ms !== null) {
+    const ms = Number(raw.audio_latency_ms)
+    if (!Number.isInteger(ms) || ms < 1 || ms > 1000) return { ok: false, error: 'audio_latency_ms must be an integer 1..1000' }
+    out.audio_latency_ms = ms
   }
   const renderingMethods = ['forward_plus', 'mobile', 'gl_compatibility']
   if (raw.rendering_method !== undefined && raw.rendering_method !== null && String(raw.rendering_method).trim() !== '') {
@@ -137,6 +173,17 @@ export function normalizeLaunchOptions(input) {
     if (typeof raw.disable_vsync !== 'boolean') return { ok: false, error: 'disable_vsync must be true or false' }
     out.disable_vsync = raw.disable_vsync
   }
+  const moviePath = out.movie ? out.movie.path : out.movie_path
+  if (out.headless && (out.resolution || out.position || out.window_mode || moviePath || out.rendering_driver || out.rendering_method || out.background)) {
+    return { ok: false, error: 'Headless runs do not support a window, renderer or movie. Set headless:false.' }
+  }
+  if (out.background && out.window_mode && out.window_mode !== 'windowed') {
+    return { ok: false, error: 'Set background:false to use a fullscreen or maximized window' }
+  }
+  if (out.movie && out.resolution) {
+    const [mw, mh] = out.resolution.split('x').map(Number)
+    if (mw * mh * out.movie.max_frames > 2000000000) return { ok: false, error: 'Movie pixel budget exceeded. Reduce resolution or max_frames.' }
+  }
   return { ok: true, options: out }
 }
 
@@ -167,6 +214,31 @@ export function userDataEnv(dir, platform) {
 }
 
 /** Build the godot_run_project argv. -d is opt-in (diagnostic mode) only. */
+function appendLaunchFlags(argv, launch, options) {
+  if (launch.verbose) argv.push('--verbose')
+  if (launch.headless) argv.push('--headless')
+  if (launch.resolution) argv.push('--resolution', launch.resolution)
+  if (launch.position) argv.push('--position', launch.position)
+  if (launch.fixed_fps !== undefined) argv.push('--fixed-fps', String(launch.fixed_fps))
+  if (launch.max_fps !== undefined) argv.push('--max-fps', String(launch.max_fps))
+  if (launch.movie) {
+    argv.push('--write-movie', launch.movie.path, '--fixed-fps', String(launch.movie.fps), '--quit-after', String(launch.movie.max_frames))
+  } else if (launch.movie_path) argv.push('--write-movie', launch.movie_path)
+  if (launch.rendering_method) argv.push('--rendering-method', launch.rendering_method)
+  if (launch.rendering_driver) argv.push('--rendering-driver', launch.rendering_driver)
+  if (launch.window_mode === 'fullscreen') argv.push('--fullscreen')
+  else if (launch.window_mode === 'maximized') argv.push('--maximized')
+  else if (launch.window_mode === 'windowed') argv.push('--windowed')
+  if (launch.disable_vsync === true) argv.push('--disable-vsync')
+  if (launch.audio_latency_ms !== undefined) argv.push('--audio-output-latency', String(launch.audio_latency_ms))
+  if (launch.mute === true || launch.audio_driver === 'Dummy') argv.push('--audio-driver', 'Dummy')
+  else if (launch.audio_driver) argv.push('--audio-driver', launch.audio_driver)
+  if (options && options.scene) argv.push(String(options.scene))
+  if (launch.user_args.length > 0) argv.push('--', ...launch.user_args)
+  return argv
+}
+
+/** Build the classic direct Godot launch argv (kept for tests and non-launcher paths). */
 export function buildLaunchArgv(godotPath, projectPath, opts) {
   const options = opts === undefined || opts === null ? {} : opts
   const norm = normalizeLaunchOptions(options)
@@ -174,26 +246,19 @@ export function buildLaunchArgv(godotPath, projectPath, opts) {
   const argv = [String(godotPath)]
   if (options.debug === true) argv.push('-d')
   argv.push('--path', String(projectPath))
-  if (launch.verbose) argv.push('--verbose')
-  if (launch.resolution) argv.push('--resolution', launch.resolution)
-  if (launch.position) argv.push('--position', launch.position)
-  if (launch.fixed_fps !== undefined) argv.push('--fixed-fps', String(launch.fixed_fps))
-  if (launch.max_fps !== undefined) argv.push('--max-fps', String(launch.max_fps))
-  if (launch.movie_path) argv.push('--write-movie', launch.movie_path)
-  if (launch.rendering_method) argv.push('--rendering-method', launch.rendering_method)
-  if (launch.rendering_driver) argv.push('--rendering-driver', launch.rendering_driver)
-  if (launch.window_mode === 'fullscreen') argv.push('--fullscreen')
-  else if (launch.window_mode === 'maximized') argv.push('--maximized')
-  else if (launch.window_mode === 'windowed') argv.push('--windowed')
-  if (launch.disable_vsync === true) argv.push('--disable-vsync')
-  if (launch.mute === true || launch.audio_driver === 'Dummy') argv.push('--audio-driver', 'Dummy')
-  else if (launch.audio_driver) argv.push('--audio-driver', launch.audio_driver)
-  if (options.scene) argv.push(String(options.scene))
-  if (launch.user_args.length > 0) {
-    // Godot stops parsing engine options at `--`; OS.get_cmdline_user_args() reads the rest.
-    argv.push('--', ...launch.user_args)
-  }
-  return argv
+  return appendLaunchFlags(argv, launch, { scene: options.scene })
+}
+
+/** Build the non-invasive launcher argv (--script launch.gd, scene passed by env). */
+export function buildLauncherArgv(godotPath, projectPath, opts, launcherPath) {
+  const options = opts === undefined || opts === null ? {} : opts
+  const norm = normalizeLaunchOptions(options)
+  const launch = norm.ok ? norm.options : { verbose: false, user_args: [] }
+  const argv = [String(godotPath)]
+  if (options.debug === true) argv.push('-d')
+  argv.push('--path', String(projectPath), '--script', String(launcherPath))
+  if (launch.background === true) argv.push('--single-window')
+  return appendLaunchFlags(argv, launch, {})
 }
 
 /**

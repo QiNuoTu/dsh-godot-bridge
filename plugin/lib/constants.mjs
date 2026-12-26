@@ -41,8 +41,8 @@ export const BRIDGE = [
 /** godot_command 的游戏内命令枚举（由 mcp_interaction_server.gd 的 match 语句生成）。 */
 export const COMMANDS = [
   'batch', 'screenshot', 'capture_sequence', 'record_video', 'capture_on_event',
-  'capture_on_event_poll', 'run_sequence', 'profile', 'ui_regions', 'quit',
-  'pause_game', 'step_frames', 'wait_for', 'state', 'ui', 'clip',
+  'capture_on_event_poll', 'run_sequence', 'test', 'profile', 'ui_regions', 'quit',
+  'pause_game', 'step_frames', 'step', 'wait_for', 'state', 'ui', 'clip',
   'click', 'key_press', 'eval', 'wait', 'mouse_move',
   'get_ui_elements', 'get_scene_tree', 'get_property', 'set_property',
   'call_method', 'get_node_info', 'instantiate_scene', 'remove_node',
@@ -148,7 +148,7 @@ export const SKILL = {
     '',
     '## Launch channel',
     '',
-    'ALWAYS start Godot through a `godot_*` tool, NEVER pwsh/bash: the sandbox blocks `user://` writes and a shell-launched Godot dies with signal 11. Interactive -> `godot_run_project` (adopts a same-project instance); batch -> `godot_run_headless`; static edits -> `godot_headless_op`; exports -> `godot_project_op`. `diagnosis:"sandbox-crash"` = launch channel, not project. Never kill Godot yourself (taskkill/Stop-Process): editor-launched instances share the editor process — F8 or quit in-game; `godot_stop_project` stops managed instances only. No engine path? Ask the user, then `godot_set_engine_path` (real exe).',
+    'ALWAYS start Godot through `godot_*` tools, NEVER shell: shell-launched Godot dies with signal 11. `godot_run_project` uses an external launcher (`--script launch.gd`): never edits project.godot or autoloads; on Windows `background:true` (default) uses a private desktop + cursor guard; `user_data` defaults to `session` (`fresh`/`shared` optional). Never taskkill Godot yourself (editor shares its process): F8 or quit in-game; `godot_stop_project` stops managed instances. Batch -> `godot_run_headless`. No engine path? Ask, then `godot_set_engine_path`.',
     '',
     '## Debugger versus eval',
     '',
@@ -156,15 +156,15 @@ export const SKILL = {
     '',
     '## Frames, screenshots and automation',
     '',
-    '`godot_command({commands:[{command,params},...]})` batches commands in ONE call. `pause_game` freezes; `action:"inspect"` lists ALWAYS nodes (+`watch`); `action:"freeze"` (scope/`particles`/`tweens`) masks them for exact frames; `thaw`/`resume` release. `step_frames` advances exact frames; `await_signal` accepts `pause_on_emit:true`+`freeze`; `wait_for` waits on node/property conditions (ops eq/ne/gt/gte/lt/lte/between/contains/changed/approx, `stable_frames`, `timeout_ms`, `pause_on_match`, `freeze`) or an await_signal token. `godot_screenshot`: format/quality/region/resize, `async`, `return_image:false`+`save_path` (disk only), `probes:[{x,y}]`, `compare_to`(+`pixel_tolerance`). `capture_sequence` saves exact offsets (`layout:"sheet"`, `columns`, `compare`); `record_video` writes a sequence+manifest; `clip` arms a pre/post buffer and saves a silent MJPEG `.avi`; `capture_on_event` returns a poll token. capture_sequence/clip need rendering.',
+    '`godot_command` batches `{commands:[...]}`; output options `detail`/`results`/`max_chars`/`page` cap context and page arrays without replay. `command:"test"` runs test plans (`steps`/`plan_path`, `parameters`/`blocks`/`use`/`repeat`, `dry_run`, `assert`/`visual`, `restart`, `failure_context`, `report.json`). `pause_game` freezes (`action:"freeze"` masks ALWAYS nodes, `thaw`/`resume` release); `step_frames` steps exact frames; `wait_for` waits on conditions; `await_signal` supports `pause_on_emit:true`+`freeze`. `godot_screenshot`: format/quality/region/resize, `return_image:false`+`save_path`, `probes`/`compare_to`, multi-frame `count`/`layout:"sheet"`. `clip` saves pre/post MJPEG `.avi`; `capture_on_event` returns a token.',
     '',
     '## State, UI, scene tree and profile',
     '',
-    '`state` saves/diffs/restores scene properties by name. `ui` lists/clicks/types/toggles/selects standard Controls by text/name/type/node_path, or clicks `uv:{x,y}` on custom HUDs. `key_press`: `key` taps one frame; chord mode `keys`/`actions`/`look`/`hold_frames` holds FPS input. `get_scene_tree` supports tree filters or compact rows with `snapshot`/`compare_to` diff. `godot_profile` samples FPS/lows/frame-time/memory/draw calls; `events:true`+`mark`, `snapshot`/`compare_to`, JSON/CSV export. `godot_run_sequence` runs keys/waits/eval/click/assert/capture_frames/check_errors and generic `{command, params}` steps in ONE call.',
+    '`state` saves/diffs/restores scene properties. `ui` clicks/types/toggles standard Controls or `uv` points on custom HUDs. `key_press` chord mode (`keys`/`look`/`hold_frames`) holds FPS input. `get_scene_tree` has tree filters or compact rows with `snapshot`/`compare_to`. `godot_profile` samples stats (`action:"sample"` one-shot, `events:true` timeline, JSON/CSV). `godot_run_sequence` runs steps incl. `{command,params}` in ONE call.',
     '',
     '## Results and lifecycle',
     '',
-    'Results must be lossless JSON (no `undefined`, `NaN`, `Infinity`, `-0`, Map/Set/Date, instances or cycles); use `?? null` or `JSON.parse(JSON.stringify(x))`. snake_case; `json_formatted` = bridge normalized. `godot_run_project` adds `verbose`, `user_args`, `resolution`/`position`, `fixed_fps`/`max_fps`, `movie_path`, `user_data_dir`, `mute`/`audio_driver`, renderer/window/vsync options. `godot_stop_project` is graceful by default (`quit` sends `NOTIFICATION_WM_CLOSE_REQUEST`), waits `grace_ms`, then terminates; returns `exit_report` (clean_shutdown, exit_code, errors/warnings, orphan_nodes, leaked_objects/resources, exit_phase). Exit 0 ≠ leak-free: `verbose:true`. `godot_get_debug_output(format:"summary")` groups errors/warnings/leaks with counts, file:line, stacks; `scope:"all"` reviews a finished run.',
+    'Lossless JSON results; 64-bit ints return as strings (`{"$int64":"…"}` on write). `godot_run_project` adds `verbose` (names leaks), `user_args`/`game_args`, `resolution`/`fixed_fps`, `movie:{path,fps,max_frames}` (AVI verified on stop), `background`/`headless`, `restart`. `godot_stop_project` is graceful by default, supports `mode` and `force_on_timeout:false` (`pending`), returns `exit_report` (clean_shutdown, errors/warnings, leaks). Exit 0 ≠ leak-free. `godot_get_debug_output(format:"summary", scope:"all")` groups errors with file:line.',
   ].join('\n'),
 }
 

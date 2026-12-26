@@ -7,6 +7,7 @@
  */
 
 import { existsSync } from 'node:fs'
+import { basename, dirname, extname, isAbsolute } from 'node:path'
 import { classifyProbe, evalTimeoutResult } from '../debug-guard.mjs'
 import { lookupCommand } from '../lib/command-spec.mjs'
 import { COMMANDS, GODOT_PATH_GUIDANCE, HEADLESS_OPS, PORT } from '../lib/constants.mjs'
@@ -18,6 +19,9 @@ import {
   serializeGodotValue,
   setSectionKey,
 } from '../lib/godot-format.mjs'
+import { Output, validateOutput, failed as resultFailed, truncate } from '../lib/output.mjs'
+import { runPlan } from '../lib/plan-runner.mjs'
+import { clipText, parseValidateReport } from '../lib/validate-report.mjs'
 import { engineWriter, godot, setGodot } from '../lib/state.mjs'
 
 /**
@@ -387,100 +391,378 @@ function normalizeBatch(items) {
   return { items: out }
 }
 
+function sleepAbortable(ms, signal) {
+  return new Promise((resolve) => {
+    if (signal && signal.aborted) return resolve()
+    let timer = null
+    const done = () => { if (timer) clearTimeout(timer); if (signal && signal.removeEventListener) signal.removeEventListener('abort', done); resolve() }
+    timer = setTimeout(done, Math.max(0, Number(ms) || 0))
+    if (signal && signal.addEventListener) signal.addEventListener('abort', done, { once: true })
+  })
+}
+
+async function executeSingleCommand(rt, command, params, timeoutMs, signal) {
+  const mark = markDebugOutput(rt)
+  const resp = await rt.runGameCommand(command, params, timeoutMs, signal)
+  let parseError = null
+  let runtimeErrors = []
+  if (command === 'eval' && resp && typeof resp === 'object') {
+    const waitForRuntime = resp.result === null || resp.error !== undefined
+    const diag = await readEvalDiagnostics(rt, mark, waitForRuntime)
+    parseError = diag.parseErrors.length > 0 ? diag.parseErrors[diag.parseErrors.length - 1] : null
+    runtimeErrors = diag.runtimeErrors
+  }
+  return decorateResponse(rt, command, params, resp, parseError, timeoutMs, runtimeErrors)
+}
+
+async function screenshotSeriesByTime(rt, p, count, savePath, timeoutMs, signal) {
+  const ext = extname(savePath).toLowerCase() || '.png'
+  const base = savePath.slice(0, savePath.length - ext.length)
+  const interval = Math.max(1, Math.floor(Number(p.interval_ms) || 1))
+  const frames = []
+  for (let i = 0; i < count; i++) {
+    if (i > 0) await sleepAbortable(interval, signal)
+    const file = base + '-' + String(i + 1).padStart(3, '0') + ext
+    const single = { save_path: file, return_image: false }
+    for (const k of ['format', 'quality', 'region', 'width', 'height', 'scale', 'max_width', 'max_height', 'probes', 'pixel_tolerance']) {
+      if (p[k] !== undefined) single[k] = p[k]
+    }
+    const r = await executeSingleCommand(rt, 'screenshot', single, timeoutMs, signal)
+    if (!r || r.error || r.success === false) return r || { error: 'screenshot failed' }
+    frames.push({ ...r, index: i, frame: i })
+  }
+  const result = { success: true, count: frames.length, frames, layout: 'frames', format: p.format || 'png', return_image: p.return_image !== false }
+  if (p.compare && frames.length >= 2) {
+    const last = frames[frames.length - 1]
+    const compare = await executeSingleCommand(rt, 'screenshot', { save_path: savePath, return_image: false, format: p.format, compare_to: frames[0].resolved_path || frames[0].path, region: p.region, pixel_tolerance: p.pixel_tolerance, width: p.width, height: p.height, max_width: p.max_width, max_height: p.max_height }, timeoutMs, signal)
+    if (compare && compare.comparison) { result.comparison = compare.comparison; result.pixel_tolerance = p.pixel_tolerance; result.path = compare.path; result.resolved_path = compare.resolved_path; result.last = last }
+  }
+  return result
+}
+
+async function executeScreenshotCommand(rt, params, timeoutMs, signal) {
+  const p = { ...(params || {}) }
+  const countRaw = p.count
+  if (countRaw !== undefined && (!Number.isInteger(Number(countRaw)) || Number(countRaw) < 1 || Number(countRaw) > 32)) {
+    return { error: 'count must be an integer 1..32' }
+  }
+  const count = countRaw === undefined ? 1 : Number(countRaw)
+  if (p.interval_ms !== undefined && (!Number.isFinite(Number(p.interval_ms)) || Number(p.interval_ms) < 1 || Number(p.interval_ms) > 60000)) {
+    return { error: 'interval_ms must be 1..60000' }
+  }
+  if (p.interval_ms && (p.interval_frames || p.step_frames || p.frame_type === 'physics')) {
+    return { error: 'interval_ms uses wall time. Omit interval_frames, physics and step_frames.' }
+  }
+  if (p.step_frames !== undefined && p.delay_frames !== undefined) return { error: 'Choose step_frames or delay_frames' }
+  if (p.layout !== undefined && p.layout !== 'frames' && p.layout !== 'sheet') return { error: 'layout must be "frames" or "sheet"' }
+  if (p.max_width !== undefined && p.max_height !== undefined && p.max_width !== null && p.max_height !== null) {
+    // allowed both
+  }
+  if ((Number(p.max_width) > 0 || Number(p.max_height) > 0) && (Number(p.width) > 0 || Number(p.height) > 0 || Number(p.scale) > 0)) {
+    return { error: 'Pass max_width/max_height or width/height/scale, not both' }
+  }
+  const savePath = typeof p.save_path === 'string' ? p.save_path : ''
+  const isSeries = count > 1 || p.layout === 'sheet' || p.compare === true
+  if (isSeries) {
+    if (!savePath) return { error: 'save_path is required for multi-frame screenshots (a base path such as shots/step-1.png)' }
+    if (p.layout === 'sheet' && count < 2) return { error: 'A sheet needs at least 2 frames' }
+    if (p.compare && count < 2) return { error: 'compare needs a series (use compare_to for a single earlier PNG)' }
+    if (p.compare && p.compare_to) return { error: 'compare needs a series. Use compare_to for a single earlier PNG.' }
+    const ext = extname(savePath)
+    if (!ext || ext === '.') return { error: 'save_path must include a .png or .jpg extension' }
+    let dir = dirname(savePath)
+    if (dir === '.' || dir === '') return { error: 'save_path must include a directory (absolute OS path or user:// path)' }
+    const prefix = basename(savePath).slice(0, -ext.length) || 'shot'
+    const format = typeof p.format === 'string' && p.format.length > 0 ? p.format : ((ext.toLowerCase() === '.jpg' || ext.toLowerCase() === '.jpeg') ? 'jpg' : 'png')
+    if (p.interval_ms && p.interval_ms > 0) {
+      if (p.layout === 'sheet') return { error: 'interval_ms series does not support layout:"sheet"; use interval_frames or step_frames' }
+      return await screenshotSeriesByTime(rt, p, count, savePath, timeoutMs, signal)
+    }
+    const spacingRaw = p.interval_frames === undefined ? 1 : Number(p.interval_frames)
+    if (!Number.isInteger(spacingRaw) || spacingRaw < 1 || spacingRaw > 3600) return { error: 'interval_frames must be an integer 1..3600' }
+    const spacing = spacingRaw
+    const initial = Number(p.step_frames) > 0 ? Math.floor(Number(p.step_frames)) : (Number(p.delay_frames) > 0 ? Math.floor(Number(p.delay_frames)) : 0)
+    const targets = []
+    for (let i = 0; i < count; i++) targets.push(initial + spacing * i)
+    const cap = {
+      save_dir: dir,
+      prefix,
+      format,
+      layout: p.layout === 'sheet' ? 'sheet' : 'frames',
+      compare: p.compare === true,
+      frames: targets,
+    }
+    for (const k of ['quality', 'region', 'width', 'height', 'scale', 'max_width', 'max_height', 'columns', 'pixel_tolerance']) {
+      if (p[k] !== undefined) cap[k] = p[k]
+    }
+    if (Number(p.step_frames) > 0) cap.step = true
+    if (p.frame_type === 'physics') cap.physics = true
+    if (p.layout === 'sheet') cap.sheet_path = savePath
+    const cs = await rt.runGameCommand('capture_sequence', cap, timeoutMs, signal)
+    if (!cs || typeof cs !== 'object') return cs || { error: 'capture_sequence failed' }
+    if (cs.error) return cs
+    const frames = (cs.captures || []).map((rec, i) => ({
+      success: rec.ok !== false,
+      ok: rec.ok !== false,
+      path: rec.path,
+      resolved_path: rec.resolved_path,
+      frame: rec.frame !== undefined ? rec.frame : i,
+      physics_frame: rec.physics_frame,
+      index: rec.index !== undefined ? rec.index : i,
+      width: rec.width,
+      height: rec.height,
+      format: cs.format,
+      bytes: rec.bytes,
+      ...(rec.error ? { error: rec.error } : {}),
+      ...(rec.probes ? { probes: rec.probes } : {}),
+    }))
+    const result = {
+      success: cs.success !== false,
+      count: frames.length,
+      frames,
+      layout: cs.layout || 'frames',
+      return_image: p.return_image !== false,
+      format: cs.format,
+      quality: cs.quality,
+      ...(cs.sheet ? { sheet: cs.sheet } : {}),
+      ...(cs.comparison ? { comparison: cs.comparison } : {}),
+      ...(cs.pixel_tolerance !== undefined ? { pixel_tolerance: cs.pixel_tolerance } : {}),
+      ...(cs.total_ms !== undefined ? { total_ms: cs.total_ms } : {}),
+      ...(cs.interrupted ? { interrupted: cs.interrupted } : {}),
+      ...(cs.error ? { error: cs.error } : {}),
+    }
+    const target = cs.sheet || frames[frames.length - 1]
+    if (target) {
+      result.path = target.path
+      if (target.resolved_path) result.resolved_path = target.resolved_path
+      result.width = target.width
+      result.height = target.height
+      if (target.bytes !== undefined) result.bytes = target.bytes
+    }
+    if (cs.sheet) {
+      result.columns = cs.sheet.columns
+      result.rows = cs.sheet.rows
+    }
+    return result
+  }
+
+  // 单帧：直接透传我们的 screenshot 命令（支持 format/quality/region/width/height/scale/probes/compare_to）。
+  const single = {}
+  for (const k of ['save_path', 'return_image', 'format', 'quality', 'region', 'width', 'height', 'scale', 'max_width', 'max_height', 'async', 'probes', 'compare_to', 'pixel_tolerance']) {
+    if (p[k] !== undefined) single[k] = p[k]
+  }
+  const ext = typeof single.save_path === 'string' ? extname(single.save_path).toLowerCase() : ''
+  if (single.format === undefined && (ext === '.jpg' || ext === '.jpeg')) single.format = 'jpg'
+  const step = Number(p.step_frames)
+  if (Number.isFinite(step) && step > 0) {
+    const r = await executeSingleCommand(rt, 'step_frames', { frames: Math.min(3600, Math.floor(step)), frame_type: p.frame_type || 'render' }, timeoutMs, signal)
+    if (r && (r.error || r.success === false)) return r
+  }
+  const delay = Number(p.delay_frames)
+  if (Number.isFinite(delay) && delay > 0) {
+    const r = await executeSingleCommand(rt, 'wait', { frames: Math.min(3600, Math.floor(delay)) }, timeoutMs, signal)
+    if (r && (r.error || r.success === false)) return r
+  }
+  return await executeSingleCommand(rt, 'screenshot', single, timeoutMs, signal)
+}
+
+async function executeProfileCommand(rt, params, timeoutMs, signal) {
+  const action = params && params.action
+  if (action !== 'sample' && action !== undefined) {
+    return await executeSingleCommand(rt, 'profile', params || {}, timeoutMs, signal)
+  }
+  const p = { ...(params || {}) }
+  const warmup = Math.max(0, Math.min(1200, Math.floor(Number(p.warmup_frames) || 0)))
+  if (warmup > 0) {
+    const wr = await executeSingleCommand(rt, 'wait', { frames: warmup }, timeoutMs, signal)
+    if (wr && (wr.error || wr.success === false)) return wr
+  }
+  const start = { action: 'start' }
+  for (const k of ['events', 'interval_frames', 'max_samples']) if (p[k] !== undefined) start[k] = p[k]
+  const started = await executeSingleCommand(rt, 'profile', start, timeoutMs, signal)
+  if (!started || started.error || started.success === false) return started || { error: 'profile start failed' }
+  const frames = Number(p.frames)
+  if (Number.isFinite(frames) && frames > 0) {
+    const wr = await executeSingleCommand(rt, 'wait', { frames: Math.min(100000, Math.floor(frames)) }, Math.max(timeoutMs, frames * 60 + 5000), signal)
+    if (wr && (wr.error || wr.success === false)) { try { await executeSingleCommand(rt, 'profile', { action: 'stop' }, 5000, signal) } catch (e) {} return wr }
+  } else {
+    const ms = Math.max(1, Math.min(45000, Math.floor(Number(p.duration_ms) || 1000)))
+    await sleepAbortable(ms, signal)
+  }
+  const stop = { ...p, action: 'stop' }
+  delete stop.duration_ms
+  delete stop.frames
+  delete stop.warmup_frames
+  delete stop.event_window_ms
+  delete stop.action // re-add
+  stop.action = 'stop'
+  return await executeSingleCommand(rt, 'profile', stop, timeoutMs, signal)
+}
+
+async function executeValidateScript(rt, args, exec, signal) {
+  const projectPath = args.project_path
+    ? (isAbsolute(String(args.project_path)) ? String(args.project_path) : await rt.resolveProjectPath(args.project_path, exec))
+    : await rt.getWorkspaceRoot(exec)
+  if (!projectPath) return { error: 'project_path is required (workspace root unavailable)' }
+  const scriptPath = String(args.script_path || '')
+  if (!/\.gd$/i.test(scriptPath)) return { error: 'validate_script only checks GDScript (.gd) files' }
+  const gp = await rt.resolveGodotPath()
+  if (!gp) return { error: GODOT_PATH_GUIDANCE }
+  const vs = await rt.resolveScriptFile('validate_script.gd', args.validate_script)
+  const res = await rt.runHeadless(gp, projectPath, vs, ['res://' + scriptPath.replace(/^res:\/\//, '')], signal)
+  if (res.spawnError) return { error: 'headless spawn failed: ' + res.spawnError }
+  const report = parseValidateReport({ stderr: res.err, stdout: res.out, exitCode: res.exitCode, script_path: scriptPath })
+  const exitCode = typeof res.exitCode === 'number' && Number.isFinite(res.exitCode) ? (Object.is(res.exitCode, -0) ? 0 : res.exitCode) : null
+  return { ...report, exit_code: exitCode, stderr: clipText(res.err), ...(rt.diagnoseCrash(res.out, res.err) || {}) }
+}
+
+function makePlanHooks(rt, exec, workspace) {
+  const wrapExec = (signal) => ({ agent: exec && exec.agent, signal })
+  return {
+    workspace,
+    resolveProjectPath: async (input) => (typeof rt.resolveProjectPath === 'function' ? await rt.resolveProjectPath(input, exec) : input),
+    getCurrent: () => (typeof rt.getCurrentInfo === 'function' ? rt.getCurrentInfo() : null),
+    diagnosticsCounts: () => (typeof rt.diagnosticsCounts === 'function' ? rt.diagnosticsCounts() : { errors: 0, leaks: 0, warnings: 0 }),
+    launch: async (args, signal) => {
+      if (typeof rt.launchFromArgs === 'function') return await rt.launchFromArgs(args, wrapExec(signal))
+      const project = await rt.resolveProjectPath(args.project_path, exec)
+      return await rt.launchProject(project, args, wrapExec(signal))
+    },
+    stop: async (options, signal) => {
+      if (typeof rt.stopManagedInstance !== 'function') return { stopped: false, error: 'stop unavailable' }
+      return await rt.stopManagedInstance(wrapExec(signal), options)
+    },
+    command: async (command, params, timeoutMs, signal) => {
+      if (command === 'profile' && (params.action === 'sample' || params.action === undefined)) return executeProfileCommand(rt, params, timeoutMs, signal)
+      if (command === 'screenshot') return executeScreenshotCommand(rt, params, timeoutMs, signal)
+      return executeSingleCommand(rt, command, params, timeoutMs, signal)
+    },
+    screenshot: async (params, timeoutMs, signal) => executeScreenshotCommand(rt, params, timeoutMs, signal),
+    validateScript: async (args, signal) => executeValidateScript(rt, args, wrapExec(signal), signal),
+  }
+}
+
+async function executeSingleMode(rt, args, exec) {
+  if (typeof args.command !== 'string' || args.command.length === 0) return { error: 'command or commands is required' }
+  const command = args.command
+  const params = args.params || {}
+  if (command !== 'test' && !COMMANDS.includes(command)) {
+    return { error: 'Unknown command: ' + command + '. Run godot_command_spec.' }
+  }
+  const timeoutMs = Math.max(effectiveTimeout(params, args.timeout_ms), inferCommandTimeout(command, params))
+  if (command === 'profile' && (params.action === 'sample' || params.action === undefined)) {
+    return await executeProfileCommand(rt, params, timeoutMs, exec.signal)
+  }
+  if (command === 'screenshot') return await executeScreenshotCommand(rt, params, timeoutMs, exec.signal)
+  return await executeSingleCommand(rt, command, params, timeoutMs, exec.signal)
+}
+
+async function executeBatchMode(rt, args, exec) {
+  const normalized = normalizeBatch(args.commands)
+  if (normalized.error) return { error: normalized.error }
+  const items = normalized.items
+  if (items.length > 64) return { error: 'A batch allows at most 64 commands. Split into separate calls.' }
+  let timeoutMs = Number(args.timeout_ms) > 0 ? Number(args.timeout_ms) : 15000
+  for (const item of items) {
+    timeoutMs = Math.max(timeoutMs, effectiveTimeout(item.params, timeoutMs), inferCommandTimeout(item.command, item.params))
+  }
+  const mark = markDebugOutput(rt)
+  const resp = await rt.runGameCommand('batch', { commands: items }, timeoutMs, exec.signal)
+  if (isTransportTimeout(resp)) {
+    const trapped = rt.debuggerTrapResult('batch')
+    if (trapped !== null) return trapped
+    return evalTimeoutResult('batch', timeoutMs)
+  }
+  if (!resp || !Array.isArray(resp.results)) return resp
+  const failedEvals = resp.results.filter((r) => r && r.command === 'eval' && Number(r.error_code) > 0).length
+  const hasEval = resp.results.some((r) => r && r.command === 'eval')
+  const hasNullEval = resp.results.some((r) => r && r.command === 'eval' && (r.result === null || r.error !== undefined))
+  const evalDebug = hasEval ? await readEvalDiagnostics(rt, mark, hasNullEval) : { parseErrors: [], runtimeErrors: [] }
+  const parseErrors = evalDebug.parseErrors
+  const runtimeErrors = evalDebug.runtimeErrors
+  let parseIndex = 0
+  let runtimeUsed = false
+  const decorated = resp.results.map((row, i) => {
+    const item = items[i] || { command: row && row.command, params: {} }
+    const command = (row && row.command) || item.command
+    let parseError = null
+    let rowRuntime = []
+    if (command === 'eval' && row && Number(row.error_code) > 0) {
+      parseError = parseIndex < parseErrors.length ? parseErrors[parseIndex] : (parseErrors.length > 0 ? parseErrors[parseErrors.length - 1] : null)
+      parseIndex++
+    }
+    if (command === 'eval' && runtimeErrors.length > 0 && !runtimeUsed && row && (row.result === null || row.error !== undefined)) {
+      rowRuntime = runtimeErrors
+      runtimeUsed = true
+    }
+    return decorateResponse(rt, command, item.params, row, parseError, timeoutMs, rowRuntime)
+  })
+  const top = { ...resp, results: decorated }
+  if (runtimeErrors.length > 0 && !runtimeUsed) top.runtime_errors = runtimeErrors
+  return top
+}
+
 /**
  * @param {Function} defineTool 由 makeDefineTool(rt) 生成
  * @param {object}   rt         createRuntime() 的能力集合
  * @returns {Array}  官方工具定义数组
  */
 export function createInteractionTools(defineTool, rt) {
+  const output = new Output()
   return [
     defineTool({
       name: 'godot_command',
-      description: 'Send a command to the running game through its interaction server (auto-starts the derivable project when nothing answers, same as godot_run_project). Returns the game response JSON verbatim; relative project_path values resolve against the workspace root. BATCH: pass commands=[{command, params}, ...] (or command names) to run several commands in ONE tool call and ONE round trip; returns {success, count, results:[{command, ...response}, ...]} in order. For an unfamiliar command run godot_command_spec first: it gives that command\'s actions and parameter keys, and a misspelled key comes back with warnings plus accepted_keys. eval wraps your snippet in `func _run():` and returns its value - write `return expr` (a bare expression only produces null). In eval GDScript: quote dictionary keys ({"need": 1}, not {need: 1}); do not use `:=` on a Variant (dict.get()/array[i]) - write `var x: Variant = ...` or plain `=`; if/for/while declare block-scoped variables; `$Path`/`self` refer to a detached Node, use get_tree().root.get_node("/root/..."). eval runtime errors (including a null result) are scraped from engine stderr and attached as runtime_error(s) with a hint; do not queue_free() a node while its _input/_process callback is running - defer it. click accepts node_path (Control centre or Node3D unprojected position) or world_position instead of guessed 3D screen x/y. key_press `key` is a one-frame tap (auto-released); to hold use `action` + pressed; if a UI handler ignores a key try route:"viewport" or the matching action. await_signal registers a listener and returns a token you poll with await_signal_poll - it does not block. FRAME/TIME CONTROL: pause_game freezes the tree; step_frames advances exact frames deterministically (physics:true for physics ticks); capture_sequence saves exact frame offsets (frames:[0,3,6] or count+every) to save_dir (auto-steps while paused); record_video saves frames as an image sequence + manifest; capture_on_event saves screenshots when a condition expression or node signal fires, then poll capture_on_event_poll; run_sequence executes a scripted test sequence with keys/waits/eval/click/assert/wait_until/capture_frames/check_errors in one call; screenshot supports format:"jpg", quality, region, width/height/scale and return_image:false (disk only); get_scene_tree supports root_path, max_depth, type_filter, name_filter, summary and changes_only; profile samples per-frame performance and exports JSON/CSV (save_path); ui_regions registers/queries/clicks semantic UI regions for custom-drawn HUDs; quit asks the game to exit gracefully (NOTIFICATION_WM_CLOSE_REQUEST cleanup). Never launch Godot via pwsh/bash (signal 11); use godot_run_project, and call godot_stop_project when the development round is finished (it reports exit_report with leaks/errors).',
+      description: 'Send a command to the running game through its interaction server (auto-starts the derivable project when nothing answers, same as godot_run_project). Returns the game response JSON verbatim; relative project_path values resolve against the workspace root. BATCH: pass commands=[{command, params}, ...] (or command names) to run several commands in ONE tool call and ONE round trip; returns {success, count, results:[{command, ...response}, ...]} in order. For an unfamiliar command run godot_command_spec first: it gives that command\'s actions and parameter keys, and a misspelled key comes back with warnings plus accepted_keys. eval wraps your snippet in `func _run():` and returns its value - write `return expr` (a bare expression only produces null). In eval GDScript: quote dictionary keys ({"need": 1}, not {need: 1}); do not use `:=` on a Variant (dict.get()/array[i]) - write `var x: Variant = ...` or plain `=`; if/for/while declare block-scoped variables; `$Path`/`self` refer to a detached Node, use get_tree().root.get_node("/root/..."). eval runtime errors (including a null result) are scraped from engine stderr and attached as runtime_error(s) with a hint; do not queue_free() a node while its _input/_process callback is running - defer it. click accepts node_path (Control centre or Node3D unprojected position) or world_position instead of guessed 3D screen x/y. key_press `key` is a one-frame tap (auto-released); to hold use `action` + pressed; if a UI handler ignores a key try route:"viewport" or the matching action. await_signal registers a listener and returns a token you poll with await_signal_poll - it does not block. FRAME/TIME CONTROL: pause_game freezes the tree; step_frames advances exact frames deterministically (physics:true for physics ticks); capture_sequence saves exact frame offsets (frames:[0,3,6] or count+every) to save_dir (auto-steps while paused); record_video saves frames as an image sequence + manifest; capture_on_event saves screenshots when a condition expression or node signal fires, then poll capture_on_event_poll; run_sequence executes a scripted test sequence with keys/waits/eval/click/assert/wait_until/capture_frames/check_errors in one call; screenshot supports format:"jpg", quality, region, width/height/scale and return_image:false (disk only); get_scene_tree supports root_path, max_depth, type_filter, name_filter, summary and changes_only; profile samples per-frame performance and exports JSON/CSV (save_path); ui_regions registers/queries/clicks semantic UI regions for custom-drawn HUDs; quit asks the game to exit gracefully (NOTIFICATION_WM_CLOSE_REQUEST cleanup). Never launch Godot via pwsh/bash (signal 11); use godot_run_project, and call godot_stop_project when the development round is finished (it reports exit_report with leaks/errors). OUTPUT CONTROL: detail (compact|summary|verbose), results (batch: all|failures|changes|essential), keep_indices, max_chars (default 65536) and page ({path,limit,offset} then {cursor,offset,limit} to page arrays without re-running commands). TEST PLANS: command:"test" with params {steps|plan_path, parameters, blocks, launch, dry_run, failure_context, save_plan, report_path, artifacts_dir, timeout_ms} runs a Node-side regression plan (steps: command, assert, visual, validate_script, restart) and writes report.json plus artifacts; dry_run validates statically.',
       properties: {
-        command: { type: 'string', enum: COMMANDS, description: 'Command to execute in the game (omit when using commands)' },
-        params: { type: 'object', additionalProperties: true, description: 'Command parameters as documented for that command (node_path, property, code, x/y, etc.)' },
+        command: { type: 'string', enum: COMMANDS, description: 'Command to execute in the game (omit when using commands). command:"test" runs a Node-side test plan (params: steps or plan_path).' },
+        params: { type: 'object', additionalProperties: true, description: 'Command parameters as documented for that command (node_path, property, code, x/y, etc.). For command:"test": plan options {steps|plan_path, parameters, blocks, launch, dry_run, failure_context, save_plan, report_path, artifacts_dir, timeout_ms}.' },
         commands: {
           type: 'array',
           items: { type: 'object', additionalProperties: true },
-          description: 'Batch: several {command, params} items run in order in one call (max recommended ~20). Each result is that command\'s normal response plus its command name.',
+          description: 'Batch: several {command, params} items run in order in one call (max 64). Each result is that command\'s normal response plus its command name.',
         },
-        timeout_ms: { type: 'number', description: 'Timeout in ms for the whole call (default 15000; screenshot/eval/await_signal or a batch with slow steps may need more)' },
+        timeout_ms: { type: 'number', description: 'Timeout in ms for the whole call (default 15000; test plans default 50000; screenshot/eval/await_signal or a batch with slow steps may need more)' },
         project_path: { type: 'string', description: 'Godot project path to start when no game is running (default: session workspace if it holds project.godot; relative values resolve against it)' },
+        detail: { type: 'string', enum: ['compact', 'summary', 'verbose'], description: 'Output detail: compact (default; recurring hints shown once), summary (shortens results and trims ids), verbose (keeps all hints).' },
+        results: { type: 'string', enum: ['all', 'failures', 'changes', 'essential'], description: 'Batch only: keep all rows (default), failures/warnings only, only changed get_* reads, or essential rows (failures + reads that changed).' },
+        keep_indices: { type: 'array', items: { type: 'number' }, description: 'Batch only: zero-based result indices to keep even when results filters them out (max 64).' },
+        page: { type: 'object', additionalProperties: false, description: 'Array pagination without re-running: first {path:"result.items", limit, offset} caches the array for 5 minutes; next provide only {cursor, offset, limit}.', properties: { path: { anyOf: [{ type: 'string' }, { type: 'array', items: { anyOf: [{ type: 'string' }, { type: 'number' }] } }] }, cursor: { type: 'string' }, offset: { type: 'number' }, limit: { type: 'number' } } },
+        max_chars: { type: 'number', description: 'Budget in characters for the JSON result (default 65536, min 1024). Oversized results return truncated:true with alerts and preview instead of flooding context.' },
       },
-      timeoutMs: 60000,
+      timeoutMs: 120000,
       runtime: true,
+      runtimeCheck: (args) => !(args && args.command === 'test' && args.commands === undefined),
       async execute(args, exec) {
+        if (args.command !== undefined && args.commands !== undefined) return { error: 'Specify one command or one commands array' }
+        try { validateOutput(args) } catch (e) { return { error: String((e && e.message) || e) } }
+        if (args.page && args.page.cursor) {
+          try { return output.read(args.page) } catch (e) { return { error: String((e && e.message) || e) } }
+        }
+        let result
         if (args.commands !== undefined) {
-          const normalized = normalizeBatch(args.commands)
-          if (normalized.error) return { error: normalized.error }
-          const items = normalized.items
-          let timeoutMs = Number(args.timeout_ms) > 0 ? Number(args.timeout_ms) : 15000
-          for (const item of items) {
-            timeoutMs = Math.max(timeoutMs, effectiveTimeout(item.params, timeoutMs), inferCommandTimeout(item.command, item.params))
-          }
-          const mark = markDebugOutput(rt)
-          const resp = await rt.runGameCommand('batch', { commands: items }, timeoutMs, exec.signal)
-          if (isTransportTimeout(resp)) {
-            const trapped = rt.debuggerTrapResult('batch')
-            if (trapped !== null) return trapped
-            return evalTimeoutResult('batch', timeoutMs)
-          }
-          if (!resp || !Array.isArray(resp.results)) return resp
-          // 批处理里失败的 eval 可能有多个：Parse Error 按 stderr 出现顺序对应。
-          const failedEvals = resp.results.filter(function (r) { return r && r.command === 'eval' && Number(r.error_code) > 0 }).length
-          const hasEval = resp.results.some(function (r) { return r && r.command === 'eval' })
-          const hasNullEval = resp.results.some(function (r) { return r && r.command === 'eval' && (r.result === null || r.error !== undefined) })
-          const evalDebug = hasEval
-            ? await readEvalDiagnostics(rt, mark, hasNullEval)
-            : { parseErrors: [], runtimeErrors: [] }
-          const parseErrors = evalDebug.parseErrors
-          const runtimeErrors = evalDebug.runtimeErrors
-          let parseIndex = 0
-          let runtimeUsed = false
-          const decorated = resp.results.map(function (row, i) {
-            const item = items[i] || { command: row && row.command, params: {} }
-            const command = (row && row.command) || item.command
-            let parseError = null
-            let rowRuntime = []
-            if (command === 'eval' && row && Number(row.error_code) > 0) {
-              // 若多条错误只抓到一部分，优先按序匹配；多出来的用最后一条兜底。
-              parseError = parseIndex < parseErrors.length
-                ? parseErrors[parseIndex]
-                : (parseErrors.length > 0 ? parseErrors[parseErrors.length - 1] : null)
-              parseIndex++
-            }
-            if (command === 'eval' && runtimeErrors.length > 0 && !runtimeUsed
-              && row && (row.result === null || row.error !== undefined)) {
-              rowRuntime = runtimeErrors
-              runtimeUsed = true
-            }
-            return decorateResponse(rt, command, item.params, row, parseError, timeoutMs, rowRuntime)
+          result = await executeBatchMode(rt, args, exec)
+        } else if (args.command === 'test') {
+          let workspace = null
+          try { workspace = await rt.getWorkspaceRoot(exec) } catch (e) {}
+          if (!workspace) return { error: 'workspace root unavailable for test plan' }
+          const hooks = makePlanHooks(rt, exec, workspace)
+          result = await runPlan(hooks, args.params || {}, {
+            projectPath: args.project_path,
+            signal: exec.signal,
+            timeout_ms: Number(args.timeout_ms) > 0 ? Number(args.timeout_ms) : undefined,
           })
-          const top = { ...resp, results: decorated }
-          if (runtimeErrors.length > 0 && !runtimeUsed) top.runtime_errors = runtimeErrors
-          return top
+        } else {
+          result = await executeSingleMode(rt, args, exec)
         }
-
-        if (typeof args.command !== 'string' || args.command.length === 0) {
-          return { error: 'command or commands is required' }
-        }
-        const command = args.command
-        const params = args.params || {}
-        const timeoutMs = Math.max(effectiveTimeout(params, args.timeout_ms), inferCommandTimeout(command, params))
-        const mark = markDebugOutput(rt)
-        const resp = await rt.runGameCommand(command, params, timeoutMs, exec.signal)
-
-        // eval 的编译错误与运行时错误都从本次命令新增的 stderr 抓；非 eval 不翻输出。
-        let parseError = null
-        let runtimeErrors = []
-        if (command === 'eval' && resp && typeof resp === 'object') {
-          const waitForRuntime = resp.result === null || resp.error !== undefined
-          const diag = await readEvalDiagnostics(rt, mark, waitForRuntime)
-          parseError = diag.parseErrors.length > 0 ? diag.parseErrors[diag.parseErrors.length - 1] : null
-          runtimeErrors = diag.runtimeErrors
-        }
-        return decorateResponse(rt, command, params, resp, parseError, timeoutMs, runtimeErrors)
+        if (!result || typeof result !== 'object') return result
+        let shaped
+        try { shaped = output.shape(result, args) } catch (e) { return { error: String((e && e.message) || e) } }
+        const budgetRaw = Number(args.max_chars)
+        const budget = Number.isFinite(budgetRaw) && budgetRaw >= 1024 ? Math.min(Math.floor(budgetRaw), 2097152) : 65536
+        let text = ''
+        try { text = JSON.stringify(shaped) } catch (e) { return shaped }
+        if (text.length > budget) return truncate(shaped, text, budget, resultFailed(shaped))
+        return shaped
       },
     }),
 
@@ -507,54 +789,48 @@ export function createInteractionTools(defineTool, rt) {
 
     defineTool({
       name: 'godot_screenshot',
-      description: 'Capture the current game viewport as an image and return it as an inline image block the model can look at (when the host attachment service is available; the JSON also carries an image ref), alongside { success, path, width, height, format }. Pass save_path (absolute OS path or user://) to have the game write the file itself - missing parent directories are created automatically, errors name the Godot error + hint instead of a bare error 7. Options: format "png" (default) or "jpg"/"jpeg"; quality 1-100 for jpg; region {x,y,width,height} crops; width/height resize (one side preserves aspect) or scale; async (default true) encodes/writes on a worker thread so the game keeps rendering. return_image:false keeps the file on disk only and skips inline attachment/base64 (requires save_path; saves context and is best for performance runs). Without save_path it returns { success, width, height, data } (base64) and still attaches the inline image; the model-facing text copy omits the base64. probes:[{x,y}] samples RGBA8 pixels from the source viewport before crop/resize; compare_to compares against an earlier PNG/JPG (pixel_tolerance 0-255; returns comparison with changed_pixels/changed_ratio/mean_channel_delta/max_channel_delta). Relative project_path values resolve against the workspace root. If no game is answering, automatically starts the derivable Godot project first (same behavior as godot_command).',
+      description: 'Capture the game viewport as an image and return it as an inline image block the model can look at (when the host attachment service is available; the JSON also carries an image ref), alongside { success, path, width, height, format }. Pass save_path (absolute OS path or user://) to have the game write the file itself - missing parent directories are created automatically, and errors name the Godot error + hint instead of a bare error 7. Options: format "png" (default) or "jpg"/"jpeg"; quality 1-100; region {x,y,width,height} crops; width/height resize (one side preserves aspect) or scale; max_width/max_height bound the result (aspect preserved); async (default true) writes on worker threads. return_image:false keeps files on disk only and skips inline attachment/base64. Multi-frame: count 1-32 with interval_frames/step_frames/delay_frames (or interval_ms for wall-time spacing) saves a series; layout:"sheet" combined with columns builds a contact sheet; compare:true compares first vs last; frames array lists every file. probes:[{x,y}] samples source RGBA8; compare_to compares against an earlier PNG/JPG (pixel_tolerance 0-255; returns changed_pixels/changed_ratio/mean_channel_delta/max_channel_delta). Relative project_path values resolve against the workspace root. If no game is answering, automatically starts the derivable Godot project first.',
       imageOutput: true,
       properties: {
-        save_path: { type: 'string', description: 'Absolute OS path or a user:// path for the image (e.g. C:/tmp/shots/shot.png). Missing parent directories are created by the game. Preferred: the game writes it directly and returns the path. res:// is read-only while the game runs.' },
+        save_path: { type: 'string', description: 'Absolute OS path or a user:// path for the image (e.g. C:/tmp/shots/shot.png). Missing parent directories are created by the game. With multi-frame captures this is the base path; series files are written next to it.' },
         format: { type: 'string', enum: ['png', 'jpg', 'jpeg'], description: 'Image format. Default png; inferred from save_path extension when given. jpg is much faster/smaller for sequences.' },
         quality: { type: 'number', description: 'JPEG quality 1-100 (default 90; ignored for png).' },
         region: { type: 'object', additionalProperties: true, description: 'Crop rectangle in viewport pixels: {x, y, width, height}.' },
         width: { type: 'number', description: 'Resize captured image to this width (height keeps aspect unless both given).' },
         height: { type: 'number', description: 'Resize captured image to this height.' },
         scale: { type: 'number', description: 'Resize factor, e.g. 0.5 (cannot be combined with width/height).' },
+        max_width: { type: 'number', description: 'Bound the result width (aspect preserved); cannot be combined with width/height/scale.' },
+        max_height: { type: 'number', description: 'Bound the result height (aspect preserved); cannot be combined with width/height/scale.' },
         return_image: { type: 'boolean', description: 'Default true. false = disk only: do not attach/return image data (requires save_path).' },
         async: { type: 'boolean', description: 'Default true: encode/write on a worker thread so the game keeps rendering instead of stalling the main thread.' },
         probes: { type: 'array', items: { type: 'object', additionalProperties: true }, description: 'Read RGBA8 pixels at up to 24 source-viewport points [{x,y},...] before crop/resize; returns probes:[{x,y,rgba:[r,g,b,a]}].' },
         compare_to: { type: 'string', description: 'Prior screenshot path (same size; absolute OS or user://) to diff against; returns comparison {changed_pixels, changed_ratio, mean_channel_delta, max_channel_delta}. With region, a full-viewport reference is cropped to the same rect automatically.' },
-        pixel_tolerance: { type: 'number', description: 'Per-channel threshold 0-255 for compare_to (default 0; a pixel changes only when some RGBA channel differs by more than this).' },
+        pixel_tolerance: { type: 'number', description: 'Per-channel threshold 0-255 for compare_to/compare (default 0).' },
+        count: { type: 'number', description: 'Multi-frame: number of screenshots (1-32). Requires save_path.' },
+        interval_frames: { type: 'number', description: 'Multi-frame: frames to advance between captures (default 1).' },
+        interval_ms: { type: 'number', description: 'Multi-frame: wall-clock milliseconds between captures (cannot combine with frame stepping).' },
+        step_frames: { type: 'number', description: 'Multi-frame: advance this many game frames before the first capture and pause for deterministic stepping.' },
+        delay_frames: { type: 'number', description: 'Multi-frame: wait this many frames before the first capture without pausing.' },
+        layout: { type: 'string', enum: ['frames', 'sheet'], description: 'Multi-frame layout: frames (individual files, default) or sheet (contact sheet PNG).' },
+        columns: { type: 'number', description: 'Sheet columns (1-8).' },
+        compare: { type: 'boolean', description: 'Multi-frame: compare first and last frame and return comparison.' },
         project_path: { type: 'string', description: 'Godot project path to start when no game is running (default: session workspace if it holds project.godot; relative values resolve against it)' },
       },
       timeoutMs: 60000,
       runtime: true,
       async execute(args, exec) {
-        // 工具层的参数必须真的送到命令里：save_path 曾被声明漏掉、execute 又
-        // 固定传空对象，于是服务端回"下次传 save_path"，而这个工具根本传不进去。
         const params = {}
-        if (args.save_path !== undefined && args.save_path !== null && String(args.save_path).length > 0) {
-          params.save_path = String(args.save_path)
+        for (const key of ['save_path', 'format', 'quality', 'width', 'height', 'scale', 'max_width', 'max_height', 'region', 'return_image', 'async', 'probes', 'compare_to', 'pixel_tolerance', 'count', 'interval_frames', 'interval_ms', 'step_frames', 'delay_frames', 'frame_type', 'layout', 'columns', 'compare', 'timings']) {
+          if (args[key] !== undefined && args[key] !== null) params[key] = args[key]
         }
-        if (typeof args.format === 'string' && args.format.length > 0) params.format = args.format
-        if (Number.isFinite(Number(args.quality)) && Number(args.quality) > 0) params.quality = Number(args.quality)
-        if (Number.isFinite(Number(args.width)) && Number(args.width) > 0) params.width = Number(args.width)
-        if (Number.isFinite(Number(args.height)) && Number(args.height) > 0) params.height = Number(args.height)
-        if (Number.isFinite(Number(args.scale)) && Number(args.scale) > 0) params.scale = Number(args.scale)
-        if (args.region && typeof args.region === 'object' && !Array.isArray(args.region)) params.region = args.region
-        if (typeof args.return_image === 'boolean') params.return_image = args.return_image
-        if (typeof args.async === 'boolean') params.async = args.async
-        if (Array.isArray(args.probes) && args.probes.length > 0) params.probes = args.probes.slice(0, 24)
-        if (typeof args.compare_to === 'string' && args.compare_to.length > 0) params.compare_to = args.compare_to
-        if (Number.isFinite(Number(args.pixel_tolerance))) params.pixel_tolerance = Number(args.pixel_tolerance)
-        const resp = await rt.runGameCommand('screenshot', params, 20000, exec.signal)
-        if (!resp || !resp.success) {
-          if (resp && typeof resp === 'object') return resp
-          return { error: 'screenshot failed' }
-        }
-        // return_image:false —— 只要文件落盘，不读回、不塞 base64、不附加图片。
+        if (args.save_path !== undefined && args.save_path !== null) params.save_path = String(args.save_path)
+        if (Array.isArray(params.probes)) params.probes = params.probes.slice(0, 24)
+        const timeoutMs = Math.max(20000, inferCommandTimeout('capture_sequence', { frames: Array.from({ length: Number(args.count) || 1 }, (_, i) => (Number(args.step_frames) || 0) + i * (Number(args.interval_frames) || 1)) }), Number(args.count) > 1 ? 30000 : 0)
+        const resp = await executeScreenshotCommand(rt, params, timeoutMs, exec.signal)
+        if (!resp || resp.error || resp.success === false) return resp || { error: 'screenshot failed' }
         if (args.return_image === false) return resp
-        // 可视化回传：把图片存进 DSH 附件服务，让 output.render 追加 image block。
-        // 宿主没有该服务时保持原 JSON；失败也不影响截图本身。
         if (typeof rt.saveImageAttachment === 'function') {
-          const isJpg = resp.format === 'jpg' || params.format === 'jpg' || params.format === 'jpeg'
+          const isJpg = resp.format === 'jpg' || params.format === 'jpg' || params.format === 'jpeg' || /\.jpe?g$/i.test(String(resp.path || ''))
           const mediaType = isJpg ? 'image/jpeg' : 'image/png'
           const name = isJpg ? 'screenshot.jpg' : 'screenshot.png'
           let attached = null
@@ -565,17 +841,10 @@ export function createInteractionTools(defineTool, rt) {
               name: name,
             }, exec.signal)
           } else if (typeof resp.data === 'string' && resp.data.length > 0) {
-            attached = await rt.saveImageAttachment({
-              base64: resp.data,
-              mediaType: mediaType,
-              name: name,
-            }, exec.signal)
+            attached = await rt.saveImageAttachment({ base64: resp.data, mediaType: mediaType, name: name }, exec.signal)
           }
-          if (attached && attached.ok && attached.image) {
-            resp.image = attached.image
-          } else if (attached && attached.error) {
-            resp.image_note = 'inline image unavailable: ' + attached.error + ' (use save_path and open the image, or read_image on it)'
-          }
+          if (attached && attached.ok && attached.image) resp.image = attached.image
+          else if (attached && attached.error) resp.image_note = 'inline image unavailable: ' + attached.error + ' (use save_path and open the image, or read_image on it)'
         }
         return resp
       },
@@ -699,10 +968,10 @@ export function createInteractionTools(defineTool, rt) {
 
     defineTool({
       name: 'godot_profile',
-      description: 'Collect per-frame performance statistics from the running game (in-engine sampling, not socket polling). action is required: "start" clears old samples and begins sampling (interval_frames default 1; max_samples default 18000; events:true also records a timeline of commands, watched await_signal hits and clip triggers); "mark" adds a named event (label) to that timeline while sampling; "stop" ends sampling and returns summary {frames, duration_ms, avg_fps, min_fps, max_fps, fps_1pct_low, fps_0p1pct_low, threshold_ms, slow_frames, frame_ms{avg,median,p95,p99,max}, cpu_process_ms{avg,max}, physics_ms{avg,max}, memory_static_bytes{start,end,delta,peak}, objects/nodes/orphan_nodes{start,end,delta}, draw_calls{avg,max}, primitives{avg,max}, video_mem_bytes{start,end,delta}} plus slowest_frames (threshold_ms default 33.333; top or top_slowest count default 10), events/event_count when present; pass save_path (".json" or ".csv", extension or output_format picks format, missing directories created) to write the full per-frame series (events included); include_series:true also returns it in series; snapshot:"name" stores this summary as a named baseline (last 8); compare_to:"name" adds delta against a compatible baseline; "status" gives active/samples/elapsed_ms; "reset" stops and clears. 1% / 0.1% lows average the slowest 1% / 0.1% frames (at least one frame).',
+      description: 'Collect per-frame performance statistics from the running game (in-engine sampling, not socket polling). action is required: "start" clears old samples and begins sampling (interval_frames default 1; max_samples default 18000; events:true also records a timeline of commands, watched await_signal hits and clip triggers); "mark" adds a named event (label) to that timeline while sampling; "stop" ends sampling and returns summary {frames, duration_ms, avg_fps, min_fps, max_fps, fps_1pct_low, fps_0p1pct_low, threshold_ms, slow_frames, frame_ms{avg,median,p95,p99,max}, cpu_process_ms{avg,max}, physics_ms{avg,max}, memory_static_bytes{start,end,delta,peak}, objects/nodes/orphan_nodes{start,end,delta}, draw_calls{avg,max}, primitives{avg,max}, video_mem_bytes{start,end,delta}} plus slowest_frames (threshold_ms default 33.333; top or top_slowest count default 10), events/event_count when present; pass save_path (".json" or ".csv", extension or output_format picks format, missing directories created) to write the full per-frame series (events included); include_series:true also returns it in series; snapshot:"name" stores this summary as a named baseline (last 8); compare_to:"name" adds delta against a compatible baseline; "status" gives active/samples/elapsed_ms; "reset" stops and clears. 1% / 0.1% lows average the slowest 1% / 0.1% frames (at least one frame). action "sample" runs one-shot sampling (start, wait duration_ms or frames, stop) and accepts warmup_frames.',
       required: ['action'],
       properties: {
-        action: { type: 'string', enum: ['start', 'stop', 'status', 'reset', 'mark'], description: 'start sampling, stop + report, status, reset, or mark a timeline event.' },
+        action: { type: 'string', enum: ['start', 'stop', 'status', 'reset', 'mark', 'sample'], description: 'start sampling, stop + report, status, reset, mark a timeline event, or sample (one-shot: start, wait duration_ms or frames, stop + report).' },
         label: { type: 'string', description: 'For action "mark": event label (max 96 chars).' },
         events: { type: 'boolean', description: 'For action "start": record command/signal/clip events on the timeline (default false).' },
         snapshot: { type: 'string', description: 'For action "stop": store this report as a named baseline for later compare_to (max 96 chars, last 8 kept).' },
@@ -713,6 +982,9 @@ export function createInteractionTools(defineTool, rt) {
         output_format: { type: 'string', enum: ['json', 'csv'], description: 'Explicit save format (otherwise inferred from save_path extension; default json).' },
         include_series: { type: 'boolean', description: 'Include the full per-frame sample array in the stop reply (default false; still written to save_path).' },
         interval_frames: { type: 'number', description: 'For action "start": sample every N frames (default 1; 1 is required for accurate 1% lows).' },
+        duration_ms: { type: 'number', description: 'For action "sample": wall-clock sampling duration in ms (default 1000, max 45000).' },
+        frames: { type: 'number', description: 'For action "sample": sample this many frames instead of duration_ms.' },
+        warmup_frames: { type: 'number', description: 'For action "sample": frames to wait before sampling starts (0..1200).' },
         max_samples: { type: 'number', description: 'For action "start": stop sampling automatically after this many samples (default 18000).' },
         top_slowest: { type: 'number', description: 'For action "stop": how many slowest frames to list (default 10, max 100).' },
         timeout_ms: { type: 'number', description: 'Socket timeout override (default 30000).' },
@@ -732,10 +1004,16 @@ export function createInteractionTools(defineTool, rt) {
         if (typeof args.output_format === 'string' && args.output_format.length > 0) params.output_format = args.output_format
         if (typeof args.include_series === 'boolean') params.include_series = args.include_series
         if (Number.isFinite(Number(args.interval_frames)) && Number(args.interval_frames) >= 1) params.interval_frames = Number(args.interval_frames)
+        if (Number.isFinite(Number(args.duration_ms)) && Number(args.duration_ms) > 0) params.duration_ms = Number(args.duration_ms)
+        if (Number.isFinite(Number(args.frames)) && Number(args.frames) > 0) params.frames = Number(args.frames)
+        if (Number.isFinite(Number(args.warmup_frames)) && Number(args.warmup_frames) >= 0) params.warmup_frames = Number(args.warmup_frames)
         if (Number.isFinite(Number(args.max_samples)) && Number(args.max_samples) >= 1) params.max_samples = Number(args.max_samples)
         if (Number.isFinite(Number(args.top_slowest)) && Number(args.top_slowest) >= 0) params.top_slowest = Number(args.top_slowest)
-        const timeoutMs = Number(args.timeout_ms) > 0 ? Number(args.timeout_ms) : 30000
-        const resp = await rt.runGameCommand('profile', params, timeoutMs, exec.signal)
+        const extraMs = params.duration_ms ? params.duration_ms + 10000 : (params.frames ? params.frames * 60 + 10000 : 0)
+        const timeoutMs = Math.max(Number(args.timeout_ms) > 0 ? Number(args.timeout_ms) : 30000, extraMs)
+        const resp = params.action === 'sample'
+          ? await executeProfileCommand(rt, params, timeoutMs, exec.signal)
+          : await rt.runGameCommand('profile', params, timeoutMs, exec.signal)
         if (isTransportTimeout(resp)) return timeoutForCommand(rt, 'profile', timeoutMs)
         return resp
       },

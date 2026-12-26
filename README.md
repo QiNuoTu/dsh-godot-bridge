@@ -2,7 +2,7 @@
 
 # dsh-godot-bridge
 
-[![version](https://img.shields.io/badge/version-0.4.0-58a6ff?style=flat-square)](https://github.com/QiNuoTu/dsh-godot-bridge/releases)
+[![version](https://img.shields.io/badge/version-0.2.3-58a6ff?style=flat-square)](https://github.com/QiNuoTu/dsh-godot-bridge/releases)
 [![DSH](https://img.shields.io/badge/DSH-0.3.0%20~%200.4.0-1f6feb?style=flat-square)](https://github.com/deepseek-ai/deepseek-harness)
 [![Godot](https://img.shields.io/badge/Godot-4.8-478cbf?style=flat-square&logo=godotengine&logoColor=white)](https://godotengine.org)
 [![license](https://img.shields.io/badge/license-MIT-3fb950?style=flat-square)](LICENSE)
@@ -65,6 +65,8 @@ dsh plugin --profile web add github:QiNuoTu/dsh-godot-bridge
 > 从 0.2.x 升到 0.3.0 后重启 DSH 并重新 `godot_run_project`：协议升到 8，旧实例会被明确拒绝并重写 `autoload/mcp_interaction_server.gd`。新增的 `godot_run_sequence` / `godot_profile` 两个工具与其他既有工具一样受技能门禁管理；既有工具与命令保持兼容。
 >
 > 0.3.0 升到 0.4.0：重启 DSH 并重新 `godot_run_project` 重写 autoload 即可；协议仍是 8，工具名与既有参数不变。`godot_command` 新增 `wait_for` / `state` / `ui` / `clip` 四条命令，并在 `pause_game` / `step_frames` / `await_signal` / `key_press` / `screenshot` / `capture_sequence` / `get_scene_tree` / `profile` / `run_sequence` 上增加可选参数（旧的调用方式与回执字段保持兼容）。
+>
+> 0.2.3（回到 2.0 基线的小版本号，全量合并 codex 分支能力）：协议升到 **9**。`godot_run_project` 改为**非侵入外部启动器**（`--script launch.gd`），不再向你的工程写入 `autoload/mcp_interaction_server.gd` 或修改 `project.godot`；`user://` 默认隔离为 `session` 模式（Windows 默认 `background:true` 在私有非输入桌面运行并隔离光标，不抢鼠标、静音、限 60 FPS）。若需沿用可见窗口或共享真实存档，传 `background:false` / `user_data:"shared"`。升级后重启 DSH 并重新 `godot_run_project`（协议低于 9 的旧实例会被明确拒绝）。
 
 ## 工具
 
@@ -130,7 +132,7 @@ dsh plugin --profile web add github:QiNuoTu/dsh-godot-bridge
 
 ### 覆盖范围
 
-命令总量 123 条可调用命令（60 条带 action 分支 + 63 条直连；服务端索引共 124 条，另含内部 `get_instance_info`），按域验证：
+命令总量 124 条可调用游戏命令（61 条带 action 分支 + 63 条直连；服务端索引共 125 条，另含内部 `get_instance_info`；此外 `godot_command` 还提供 Node 侧 `command:"test"` 测试计划模式），按域验证：
 
 **2D**：场景树 / UI / 性能查询、键盘与鼠标注入、触屏、属性读写、方法调用、`eval`、场景实例化与切换、物理帧步进、信号、组与类搜索。
 
@@ -241,6 +243,28 @@ dsh plugin --profile web add github:QiNuoTu/dsh-godot-bridge
 
 验证：`npm test` **217 条全部通过**（新增 `diagnostics` / `merge-v040` 两组，并扩充 `launch-options`）；`npm run check` 通过；本机 **Godot 4.8.stable** 实跑验证了：深度冻结阻止 `ALWAYS` 节点并在 `step_frames` 下精确推进、`wait_for` 条件/嵌套路径/超时/冻结、`await_signal` 信号当帧冻结、`ui` 文字点击/输入/滑块/开关/下拉/`uv` 点击、`key_press` 和弦与视角位移、`state` 保存-对比-恢复、`get_scene_tree` 紧凑视图/分页/过滤/快照差异、`screenshot` 探针/对比/裁剪、`capture_sequence` 拼图与对比、`clip` 信号触发并保存可解析的 MJPEG AVI、`profile` 事件/标记/基线差值/JSON/CSV、`run_sequence` 通用命令步骤、`eval` 空格缩进与混用拒绝。
 
+### 第七轮：全量合并有价值能力并回到小版本号（0.2.3）
+
+在第六轮引擎侧能力之上，把 codex 分支 Node 层与非侵入启动层的价值项**全部并入 DSH 插件**，不引入 Codex/stdio MCP 传输：
+
+| 能力 | 实现 |
+|---|---|
+| 非侵入启动 | 新增随包 `plugin/launch.gd`（`--script` 从工程外启动并挂载桥服务、切换场景、打印 `GODOTTCP_READY`），**不再写用户工程 `project.godot` 或 `autoload/mcp_interaction_server.gd`**；新拉起实例返回 `launch_mode:"launcher"`，接管的已有实例返回 `launch_mode:"adopted"` |
+| 存档隔离 `user_data` | `session`（默认，每个工程独立的会话临时存档根，重启保留，插件卸载清理）/ `fresh`（每次启动全新空存档，停止后删除目录）/ `shared`（正常 OS 存档），或显式 `user_data_dir`；通过隔离 `APPDATA`/`LOCALAPPDATA`（Linux/macOS 为 `XDG_*`/`HOME`）生效 |
+| Windows 私有桌面与光标隔离 | `background` 在 Windows 默认 `true`：通过 PowerShell + C# 私有非输入桌面（`CreateDesktop`/`SetThreadDesktop`）+ 受限窗口站光标守卫启动游戏（`plugin/windows/desktop.ps1` / `desktop.cs`），回执带 `window_isolation:"private_desktop"` 与 `cursor_isolation:"restricted_window_station"`，默认静音与 `max_fps:60`；`background:false` 恢复普通可见窗口 |
+| 测试计划 `command:"test"` | `godot_command` 支持 `command:"test"`：计划文件 `plan_path` 或内联 `steps`、`parameters` / `blocks` / `use` / `repeat` 模板、`dry_run` 静态预检、强类型 `assert`（含 `delta`/`increased`/`decreased`/`approx`/`between`）与像素级 `visual` 阈值断言、`validate_script`、`restart` 场景重启回归、`failure_context`（失败时树 diff + watch 属性 + 性能 + 截图）、`save_plan`、`report.json` 与 `artifacts_dir` 产物目录；可直接运行上游示例 `impact` / `observe` / `regression` 三份计划 |
+| 输出整形、截断与游标分页 | `godot_command` 新增 `detail`（`compact`/`summary`/`verbose`）、`results`（批量 `all`/`failures`/`changes`/`essential`）、`keep_indices`、`max_chars`（默认 65536，超限返回 `truncated:true` + alerts 与预览）与 `page`（首次 `{path,limit,offset}`，后续 `{cursor,offset,limit}`，5 分钟缓存，**不重放命令**） |
+| 64 位整数精确性 | 游戏端与插件端双向处理超 2^53 整数：输出为十进制字符串（对象实例 ID 带 `instance_id`），输入 `set_property` 等接受 `{"$int64":"…"}` 十进制标记；计划文件用 `parseExact` 读取避免精度丢失 |
+| 截图与采样增强 | `godot_screenshot` 支持 `max_width`/`max_height` 等比边界缩放，以及 `count` + `interval_frames`/`interval_ms`/`step_frames`/`delay_frames` 多帧连续截图（自动路由 `capture_sequence`，支持 `layout:"sheet"` 联系表与 `compare`）；`godot_profile` 新增 `action:"sample"`（`duration_ms`/`frames` 一次性采样 + `warmup_frames`）；命令 `pause`/`step` 作为 `pause_game`/`step_frames` 别名 |
+| 录像对象与 AVI 校验 | `godot_run_project` 支持 `movie:{path, fps, max_frames}`（自动生成 `--write-movie` + `--fixed-fps` + `--quit-after`，像素预算保护，绝不覆盖已有文件）；停止时解析 RIFF/AVI `avih`/`idx1` 返回 `movie:{finalized, frames, width, height, actual_fps, bytes}` |
+| 停止模式扩展 | `godot_stop_project` 兼容 `mode`（`request`/`quit`/`force`）、`timeout_ms` 与 `force_on_timeout:false`（超时不强杀，返回 `pending`/`timed_out:true`），并返回 `diagnostics.counts` 与 `healthy` |
+| 原始日志分页 | `godot_get_debug_output` 新增 `format:"both"`、`raw_offset`（配合 `scope:"all"` 按字符偏移分页读原始 stdout/stderr）与 `max_chars` 截断保护 |
+| 外部参数兼容 | 兼容 codex 侧 `game_args` 别名（与 `user_args` 二选一）、`resolution:{width,height}` / `position:{x,y}`、`headless:true` 启动 |
+
+依赖与兼容：新增 `ajv`（仅测试计划 schema 校验，采用容错加载，缺失时不影响其余工具）。协议升到 **9**，服务端命令索引 125 条（含内部 `get_instance_info`；其中 61 条带 action 分支），另有 124 条可调用游戏命令与 Node 侧 `command:"test"` 计划模式。重复实现按实机基准保留更优者：在 1920×1080 PNG 连续 12 张截图测试中，worker 线程异步编码（默认 `async:true`）平均 **113.8 FPS**、p95 帧耗时 **17.0ms**，而主线程同步编码仅 **43.5 FPS**、p95 **74.0ms**（帧率 2.6 倍、p95 低 4.3 倍），故默认保留 worker 异步编码；2000 节点场景下嵌套全树约 69 KB（26ms），紧凑分页 500 行约 21 KB（14.5ms）、`changes_only` 增量约 381 B（16ms）、`summary` 约 272 B（11ms），因此 `get_scene_tree` 同时保留四种模式供按需取用。
+
+验证：`npm test` **224 条全部通过**（新增 `output-shape` 等回归组）；`npm run check` 通过；本机 **Godot 4.8.stable** 实跑验证：外部启动器零工程文件改动、私有桌面/光标隔离启动与优雅退出、会话/全新存档隔离与自动清理、`pending` 不超时强杀、codex 原版 `impact` / `observe` / `regression` 三份测试计划（含重启、视觉断言、产物与 AVI 短片）全部通过、`$int64` 读写与精度保护、输出分页/截断/批量过滤、多帧联系表截图、`profile sample` 与录像 AVI 自动校验（`finalized:true`、帧数与 `actual_fps` 准确）。
+
 ### 未覆盖
 
 `multiplayer` 的完整双向互通（服务端 ↔ 客户端）、`rpc`、导出分支、XR 与移动端、长时间稳定性（单轮最长约 50 分钟）、编辑器内运行与独立运行的行为差异。
@@ -279,7 +303,7 @@ dsh plugin --profile web add github:QiNuoTu/dsh-godot-bridge
 
 ```bash
 npm run check     # 插件契约检查
-npm test          # 回归测试（参数封装 + await_signal + 激活门禁 + 批量命令 + 路径/截图/eval 运行时 + 启动参数/退出报告/序列工具 + 日志诊断/0.4.0 合并 + JSON/校验/工程生成，共 217 条）
+npm test          # 回归测试（参数封装 + await_signal + 激活门禁 + 批量命令 + 路径/截图/eval 运行时 + 启动参数/退出报告/序列工具 + 日志诊断/合并 + 输出整形与测试计划 + JSON/校验/工程生成，共 224 条）
 npm run docs:params   # 从服务端源码重新生成命令/动作索引
 
 # 需要本机 Godot 的实机回归（信号参数传递；本项目在 4.8 上验证）

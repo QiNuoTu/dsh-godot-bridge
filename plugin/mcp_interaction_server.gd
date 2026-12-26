@@ -133,6 +133,7 @@ const EVAL_HEADER: String = "extends Node\n\nfunc execute():\n\tvar __result = n
 var _eval_pool: Array = []
 const FREEZE_MODES: Array = ["inherit", "pausable", "when_paused", "always", "disabled"]
 const COND_SAFE_INT: int = 9007199254740991
+const WIRE_SAFE_INT: int = 9007199254740991
 const COND_OPS: Array = ["eq", "ne", "gt", "gte", "lt", "lte", "between", "contains", "changed", "approx"]
 
 ## 任意 UI 区域被激活（语义 click / invoke）时发出，参数为区域 id 与区域副本。
@@ -280,12 +281,80 @@ func _handle_command(json_str: String) -> void:
 	_current_id = req_id
 
 	var command: String = data.get("command", "")
-	var params: Dictionary = data.get("params", {})
+	var params: Dictionary = _wire_decode(data.get("params", {}))
 
 	# 未知参数键在派发前计算；_send_response 时附进回执并带上该命令接受的键列表。
 	_current_command = command
 	_collect_unknown_keys(command, params)
 	await _dispatch_command(command, params)
+
+
+## 在 JSON 出口把超出 IEEE-754 安全范围的 64 位整数编码成十进制字符串，
+## 避免 JavaScript 侧 JSON.parse 静默丢精度；只复制实际发生变化的容器。
+func _wire_encode(value: Variant) -> Variant:
+	match typeof(value):
+		TYPE_INT:
+			if int(value) < -WIRE_SAFE_INT or int(value) > WIRE_SAFE_INT:
+				return str(int(value))
+		TYPE_PACKED_INT64_ARRAY:
+			var ints: Array = []
+			for item in value:
+				ints.append(_wire_encode(int(item)))
+			return ints
+		TYPE_ARRAY:
+			var changed: bool = false
+			var out: Array = value
+			var arr: Array = value
+			for i in arr.size():
+				var converted: Variant = _wire_encode(arr[i])
+				if not is_same(converted, arr[i]):
+					if not changed:
+						out = arr.duplicate()
+						changed = true
+					out[i] = converted
+			if changed:
+				return out
+		TYPE_DICTIONARY:
+			var changed_d: bool = false
+			var dout: Dictionary = value
+			var dict: Dictionary = value
+			for key in dict:
+				var converted_d: Variant = _wire_encode(dict[key])
+				if not is_same(converted_d, dict[key]):
+					if not changed_d:
+						dout = dict.duplicate()
+						changed_d = true
+					dout[key] = converted_d
+			if changed_d:
+				return dout
+	return value
+
+
+## 仅在输入显式携带 {"$int64":"十进制串"} 时还原为 int；普通字符串属性不变。
+func _wire_decode(value: Variant) -> Variant:
+	if value is Dictionary:
+		var dict: Dictionary = value
+		if dict.size() == 1 and dict.has("$int64"):
+			return str(dict["$int64"]).to_int()
+		for key in dict.keys():
+			dict[key] = _wire_decode(dict[key])
+		return dict
+	if value is Array:
+		var arr: Array = value
+		for i in arr.size():
+			arr[i] = _wire_decode(arr[i])
+		return arr
+	return value
+
+
+## 规范 64 位十进制字面量（不接受前导 + / 0 / 溢出）。
+func _wire_integer_literal(value: Variant) -> bool:
+	if not value is String:
+		return false
+	var text: String = value
+	if text.length() > 20 or not text.is_valid_int():
+		return false
+	return str(text.to_int()) == text
 
 
 ## 收集本条命令里索引未声明的参数键（只对该命令在 PARAM_SETS 里有声明的生效）。
@@ -326,6 +395,8 @@ func _dispatch_command(command: String, params: Dictionary) -> void:
 		"pause_game":
 			await _cmd_pause_game(params)
 		"step_frames":
+			await _cmd_step_frames(params)
+		"step":
 			await _cmd_step_frames(params)
 		"wait_for":
 			await _cmd_wait_for(params)
@@ -371,7 +442,7 @@ func _dispatch_command(command: String, params: Dictionary) -> void:
 		"change_scene":
 			_cmd_change_scene(params)
 		"pause":
-			_cmd_pause(params)
+			await _cmd_pause_game(params)
 		"get_performance":
 			_cmd_get_performance(params)
 		"get_instance_info":
@@ -600,7 +671,7 @@ func _finalize_response(data: Dictionary, command: String) -> void:
 func _send_response_raw(data: Dictionary) -> void:
 	if _client == null:
 		return
-	var json_str: String = JSON.stringify(data) + "\n"
+	var json_str: String = JSON.stringify(_wire_encode(data)) + "\n"
 	var bytes: PackedByteArray = json_str.to_utf8_buffer()
 	_client.put_data(bytes)
 
@@ -638,6 +709,7 @@ const ACTION_SETS: Dictionary = {
 	"parallax": ["create_background", "add_layer", "configure"],
 	"path_2d": ["create", "add_point", "get_points"],
 	"path_3d": ["create", "add_point", "get_points", "set_points"],
+	"pause": ["inspect", "freeze", "thaw", "resume", "pause"],
 	"pause_game": ["inspect", "freeze", "thaw", "resume", "pause"],
 	"physics_2d": ["ray", "overlap", "point_query", "shape_query"],
 	"physics_3d": ["ray", "overlap"],
@@ -696,7 +768,7 @@ const PARAM_SETS: Dictionary = {
 	"canvas_draw": ["action", "color", "parent_path"],
 	"capture_on_event": ["base_path", "condition", "cooldown_frames", "format", "height", "max_captures", "node_path", "physics", "post_frames", "prefix", "quality", "region", "save_dir", "scale", "signal_name", "timeout_frames", "timeout_seconds", "width"],
 	"capture_on_event_poll": ["cancel", "remove", "token"],
-	"capture_sequence": ["columns", "compare", "count", "every", "format", "frames", "height", "interval", "layout", "physics", "pixel_tolerance", "prefix", "quality", "region", "save_dir", "scale", "step", "width"],
+	"capture_sequence": ["columns", "compare", "count", "every", "format", "frames", "height", "interval", "layout", "max_height", "max_width", "physics", "pixel_tolerance", "prefix", "quality", "region", "save_dir", "scale", "sheet_path", "step", "width"],
 	"change_scene": ["scene_path"],
 	"click": ["button", "node_path", "world_position", "x", "y"],
 	"clip": ["action", "fps", "interval_frames", "max_height", "max_width", "node_path", "post_frames", "pre_frames", "prime", "quality", "region", "save_path", "signal_name", "timeout_ms", "wait_ms"],
@@ -740,7 +812,7 @@ const PARAM_SETS: Dictionary = {
 	"parallax": ["action", "mirroring", "motion_offset", "motion_scale", "name", "node_path", "parent_path", "scroll_base_offset", "scroll_offset"],
 	"path_2d": ["action", "name", "node_path", "parent_path", "point", "points"],
 	"path_3d": ["action", "name", "node_path", "parent_path", "point", "points"],
-	"pause": ["paused"],
+	"pause": ["action", "limit", "node_paths", "observe_frames", "particles", "paused", "root_path", "tweens", "watch"],
 	"pause_game": ["action", "limit", "node_paths", "observe_frames", "particles", "paused", "root_path", "tweens", "watch"],
 	"physics_2d": ["action", "collide_with_areas", "collide_with_bodies", "collision_mask", "from", "max_results", "node_path", "point", "position", "radius", "shape_type", "size", "to"],
 	"physics_3d": ["action", "collision_mask", "from", "node_path", "to"],
@@ -758,7 +830,7 @@ const PARAM_SETS: Dictionary = {
 	"resource": ["action", "node_path", "path", "property"],
 	"rpc": ["action", "args", "channel", "method", "mode", "node_path", "sync"],
 	"run_sequence": ["format", "height", "prefix", "quality", "region", "save_dir", "scale", "steps", "stop_on_fail", "width"],
-	"screenshot": ["async", "compare_to", "format", "height", "pixel_tolerance", "probes", "quality", "region", "return_image", "save_path", "scale", "width"],
+	"screenshot": ["async", "compare_to", "format", "height", "max_height", "max_width", "pixel_tolerance", "probes", "quality", "region", "return_image", "save_path", "scale", "width"],
 	"script": ["action", "node_path", "source"],
 	"scroll": ["amount", "direction", "x", "y"],
 	"serialize_state": ["action", "data", "max_depth", "node_path"],
@@ -771,6 +843,7 @@ const PARAM_SETS: Dictionary = {
 	"sky": ["action", "bottom_color", "ground_color", "sky_type", "sun_energy", "top_color"],
 	"spawn_node": ["name", "parent_path", "properties", "type"],
 	"state": ["action", "name", "watch"],
+	"step": ["frame_type", "frames", "pause_after", "physics"],
 	"step_frames": ["frame_type", "frames", "pause_after", "physics"],
 	"terrain": ["action", "color", "depth", "height_data", "height_delta", "max_height", "name", "node_path", "parent_path", "radius", "width", "x", "z"],
 	"tilemap": ["action", "cells", "node_path", "source_id", "x", "y"],
@@ -884,12 +957,20 @@ func _cmd_screenshot(params: Dictionary) -> void:
 	var width: int = int(params.get("width", 0))
 	var height: int = int(params.get("height", 0))
 	var scale: float = float(params.get("scale", 0.0))
+	var max_width_raw: int = int(params.get("max_width", 0))
+	var max_height_raw: int = int(params.get("max_height", 0))
 	var region: Variant = params.get("region", null)
 	var async_mode: bool = bool(params.get("async", true))
 	var probes_raw: Variant = params.get("probes", null)
 	var compare_to: String = str(params.get("compare_to", ""))
 	var pixel_tolerance_raw: int = int(params.get("pixel_tolerance", 0))
 	var pixel_tolerance: int = clampi(pixel_tolerance_raw, 0, 255)
+	if max_width_raw < 0 or max_height_raw < 0 or max_width_raw > 16384 or max_height_raw > 16384:
+		_send_response({"error": "max_width/max_height must be 0..16384 (0 = no bound)"})
+		return
+	if (max_width_raw > 0 or max_height_raw > 0) and (width > 0 or height > 0 or scale > 0.0):
+		_send_response({"error": "Pass max_width/max_height or width/height/scale, not both"})
+		return
 
 	if not return_image and save_path.is_empty():
 		_send_response({
@@ -911,6 +992,10 @@ func _cmd_screenshot(params: Dictionary) -> void:
 		_send_response({"error": opt_res.get("error", "invalid capture options")})
 		return
 	var spec: Dictionary = opt_res
+	if max_width_raw > 0:
+		spec["grab"]["max_width"] = max_width_raw
+	if max_height_raw > 0:
+		spec["grab"]["max_height"] = max_height_raw
 	var probes: Array = []
 	if probes_raw != null:
 		if not (probes_raw is Array) or (probes_raw as Array).is_empty() or (probes_raw as Array).size() > 24:
@@ -1290,6 +1375,24 @@ func _grab_viewport_image(grab: Dictionary) -> Dictionary:
 		if target_w != cur_w or target_h != cur_h:
 			resized_from = {"width": cur_w, "height": cur_h}
 			image.resize(target_w, target_h, Image.INTERPOLATE_BILINEAR)
+	elif scale <= 0.0:
+		var bound_w: int = int(grab.get("max_width", 0))
+		var bound_h: int = int(grab.get("max_height", 0))
+		if bound_w < 0 or bound_h < 0:
+			return {"ok": false, "error": "max_width/max_height must be >= 0"}
+		if bound_w > 0 or bound_h > 0:
+			var factor: float = 1.0
+			if bound_w > 0:
+				factor = minf(factor, float(bound_w) / float(cur_w))
+			if bound_h > 0:
+				factor = minf(factor, float(bound_h) / float(cur_h))
+			if factor < 1.0:
+				target_w = maxi(1, int(round(float(cur_w) * factor)))
+				target_h = maxi(1, int(round(float(cur_h) * factor)))
+				if target_w > 16384 or target_h > 16384:
+					return {"ok": false, "error": "target size %dx%d is too large (max 16384)" % [target_w, target_h]}
+				resized_from = {"width": cur_w, "height": cur_h}
+				image.resize(target_w, target_h, Image.INTERPOLATE_BILINEAR)
 	var out: Dictionary = {
 		"ok": true,
 		"image": image,
@@ -2711,6 +2814,12 @@ func _cmd_set_property(params: Dictionary) -> void:
 	var raw_value: Variant = params.get("value", null)
 	var type_hint: String = params.get("type_hint", "")
 	var current: Variant = node.get(property)
+	# 大整数写入不接受会被 String.to_int 截断的越界/非规范字面量。
+	if raw_value is String and (type_hint.to_lower() == "int" or (type_hint.is_empty() and current is int)):
+		var literal: String = raw_value
+		if literal.length() >= 19 and literal.is_valid_int() and not _wire_integer_literal(literal):
+			_send_response({"error": "Expected a canonical signed 64-bit decimal integer", "property": property, "node_path": node_path})
+			return
 	var value: Variant
 	if type_hint.is_empty():
 		value = _json_to_variant_for_property(node, property, raw_value)
@@ -2939,7 +3048,7 @@ func _cmd_get_instance_info() -> void:
 		#    return_image/async；pause_game / step_frames / capture_sequence /
 		#    record_video / capture_on_event(_poll)；run_sequence；profile；
 		#    ui_regions；get_scene_tree 过滤/摘要/增量；get_instance_info 的 user_dir。
-		"protocol": 8,
+		"protocol": 9,
 	})
 
 
@@ -3046,10 +3155,14 @@ func _variant_to_json(value: Variant) -> Variant:
 			dict[str(key)] = _variant_to_json(value[key])
 		return dict
 	if value is Object:
+		if not is_instance_valid(value):
+			return null
 		if value is Node:
-			return {"_type": "Node", "class": value.get_class(), "name": (value as Node).name, "path": str((value as Node).get_path())}
+			var node_ref: Node = value
+			return {"_type": "Node", "class": node_ref.get_class(), "name": node_ref.name, "id": node_ref.get_instance_id(), "path": str(node_ref.get_path()) if node_ref.is_inside_tree() else ""}
 		if value is Resource:
-			return {"_type": "Resource", "class": value.get_class(), "path": (value as Resource).resource_path}
+			var res_ref: Resource = value
+			return {"_type": "Resource", "class": res_ref.get_class(), "id": res_ref.get_instance_id(), "path": res_ref.resource_path}
 		return {"_type": "Object", "class": value.get_class(), "id": value.get_instance_id()}
 	# Fallback: convert to string
 	return str(value)
@@ -8276,12 +8389,15 @@ func _cmd_capture_sequence(params: Dictionary) -> void:
 	var every: int = int(params.get("every", 1))
 	var interval: int = int(params.get("interval", 0))
 	var save_dir_raw: String = str(params.get("save_dir", ""))
+	var sheet_path_raw: String = str(params.get("sheet_path", ""))
 	var prefix_raw: String = str(params.get("prefix", "frame"))
 	var format_raw: String = str(params.get("format", ""))
 	var quality_raw: int = int(params.get("quality", 0))
 	var width: int = int(params.get("width", 0))
 	var height: int = int(params.get("height", 0))
 	var scale: float = float(params.get("scale", 0.0))
+	var max_width_raw: int = int(params.get("max_width", 0))
+	var max_height_raw: int = int(params.get("max_height", 0))
 	var region: Variant = params.get("region", null)
 	var step_raw: Variant = params.get("step", null)
 	var physics: bool = bool(params.get("physics", false))
@@ -8292,6 +8408,12 @@ func _cmd_capture_sequence(params: Dictionary) -> void:
 	var pixel_tolerance: int = clampi(pixel_tolerance_raw, 0, 255)
 	if layout != "frames" and layout != "sheet":
 		_send_response({"error": "layout must be \"frames\" or \"sheet\"", "accepted_values": ["frames", "sheet"]})
+		return
+	if max_width_raw < 0 or max_height_raw < 0 or max_width_raw > 16384 or max_height_raw > 16384:
+		_send_response({"error": "max_width/max_height must be 0..16384 (0 = no bound)"})
+		return
+	if (max_width_raw > 0 or max_height_raw > 0) and (width > 0 or height > 0 or scale > 0.0):
+		_send_response({"error": "Pass max_width/max_height or width/height/scale, not both"})
 		return
 	if columns != 0 and (columns < 1 or columns > 8):
 		_send_response({"error": "columns must be 1..8"})
@@ -8346,6 +8468,10 @@ func _cmd_capture_sequence(params: Dictionary) -> void:
 	if not opt_res.get("ok", false):
 		_send_response({"error": opt_res.get("error", "invalid capture options")})
 		return
+	if max_width_raw > 0:
+		opt_res["grab"]["max_width"] = max_width_raw
+	if max_height_raw > 0:
+		opt_res["grab"]["max_height"] = max_height_raw
 	var tree: SceneTree = get_tree()
 	var step_mode: bool = bool(step_raw) if step_raw != null else tree.paused
 	var auto_paused: bool = false
@@ -8389,7 +8515,7 @@ func _cmd_capture_sequence(params: Dictionary) -> void:
 	if failures.size() > 0:
 		payload["failures"] = failures.slice(0, 10)
 	if layout == "sheet" and ok_count == captures.size():
-		var sheet_res: Dictionary = _build_capture_sheet(captures, columns, dir_info, prefix)
+		var sheet_res: Dictionary = _build_capture_sheet(captures, columns, dir_info, prefix, sheet_path_raw)
 		if sheet_res.has("error"):
 			payload["success"] = false
 			payload["error"] = sheet_res["error"]
@@ -8434,7 +8560,7 @@ func _load_rgba_image(path: String) -> Dictionary:
 
 
 ## 把一组同尺寸截图拼成一张联系表（PNG）：默认每格最大 480 宽，总画布上限 1920x1440。
-func _build_capture_sheet(recs: Array, columns: int, dir_info: Dictionary, prefix: String) -> Dictionary:
+func _build_capture_sheet(recs: Array, columns: int, dir_info: Dictionary, prefix: String, sheet_path_raw: String = "") -> Dictionary:
 	var n: int = recs.size()
 	var first_res: Dictionary = _load_rgba_image(_capture_target_path(recs[0]))
 	if not first_res.get("ok", false):
@@ -8474,14 +8600,26 @@ func _build_capture_sheet(recs: Array, columns: int, dir_info: Dictionary, prefi
 	if display_dir.ends_with("/") and display_dir.length() > 1:
 		display_dir = display_dir.substr(0, display_dir.length() - 1)
 	var target_dir: String = str(dir_info["target"])
-	var sheet_name: String = prefix + "_sheet.png"
-	var display_path: String = display_dir + "/" + sheet_name
-	var target_path: String = target_dir + "/" + sheet_name
+	var display_path: String = display_dir + "/" + prefix + "_sheet.png"
+	var target_path: String = target_dir + "/" + prefix + "_sheet.png"
+	var extra_out: Dictionary = {}
+	if sheet_path_raw != "":
+		var sprep: Dictionary = _prepare_output_path(sheet_path_raw, "sheet.png", "sheet_path")
+		if not sprep.get("ok", false):
+			return {"error": str(sprep.get("payload", {}).get("error", "invalid sheet_path"))}
+		display_path = str(sprep["display"])
+		target_path = str(sprep["target"])
+		if str(sprep["resolved"]) != "":
+			extra_out["resolved_path"] = str(sprep["resolved"])
+		if sprep.get("dir_created", false):
+			extra_out["directory_created"] = true
 	var save_err: int = sheet.save_png(target_path)
 	if save_err != OK:
 		return {"error": "Failed to save sheet to %s (%s)" % [display_path, _error_name(save_err)]}
 	var out: Dictionary = {"path": display_path, "width": sheet.get_width(), "height": sheet.get_height(), "columns": cols, "rows": rows, "format": "png", "bytes": _file_size(target_path)}
-	if display_path != target_path:
+	for ek in extra_out.keys():
+		out[ek] = extra_out[ek]
+	if display_path != target_path and not out.has("resolved_path"):
 		out["resolved_path"] = target_path
 	return out
 
@@ -9870,6 +10008,9 @@ func _cmd_profile(params: Dictionary) -> void:
 				if prepare.get("dir_created", false):
 					file_info["directory_created"] = true
 				payload["file"] = file_info
+				payload["path"] = save_path
+				if str(prepare["resolved"]) != "":
+					payload["resolved_path"] = str(prepare["resolved"])
 			if include_series:
 				payload["series"] = samples_copy
 			_profile_events = []

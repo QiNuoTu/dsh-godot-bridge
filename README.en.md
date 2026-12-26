@@ -2,7 +2,7 @@
 
 # dsh-godot-bridge
 
-[![version](https://img.shields.io/badge/version-0.4.0-58a6ff?style=flat-square)](https://github.com/QiNuoTu/dsh-godot-bridge/releases)
+[![version](https://img.shields.io/badge/version-0.2.3-58a6ff?style=flat-square)](https://github.com/QiNuoTu/dsh-godot-bridge/releases)
 [![DSH](https://img.shields.io/badge/DSH-0.3.0%20~%200.4.0-1f6feb?style=flat-square)](https://github.com/deepseek-ai/deepseek-harness)
 [![Godot](https://img.shields.io/badge/Godot-4.8-478cbf?style=flat-square&logo=godotengine&logoColor=white)](https://godotengine.org)
 [![license](https://img.shields.io/badge/license-MIT-3fb950?style=flat-square)](LICENSE)
@@ -66,6 +66,8 @@ Restart DSH, then set the engine path once — Plugins → dsh-godot-bridge → 
 > Upgrading from 0.2.x to 0.3.0: restart DSH and call `godot_run_project` again — the protocol bumps to 8, stale instances are rejected explicitly and `autoload/mcp_interaction_server.gd` is rewritten. The two new tools `godot_run_sequence` / `godot_profile` are gated by the skills like every other `godot_*` tool; existing tools and commands stay compatible.
 >
 > Upgrading from 0.3.0 to 0.4.0: restart DSH and call `godot_run_project` again so the autoload is rewritten; the protocol stays 8 and existing tools/parameters remain compatible. `godot_command` gains `wait_for`, `state`, `ui` and `clip`, and `pause_game`/`step_frames`/`await_signal`/`key_press`/`screenshot`/`capture_sequence`/`get_scene_tree`/`profile`/`run_sequence` gain optional parameters while keeping old call shapes working.
+>
+> 0.2.3 (back on the 2.0 baseline with only the patch version bumped; full merge of codex fork value): protocol rises to **9**. `godot_run_project` now uses a **non-invasive external launcher** (`--script launch.gd`) — it never writes `autoload/mcp_interaction_server.gd` into your project and never edits `project.godot`. `user://` is isolated by default (`session` mode); on Windows `background:true` (default) runs on a private non-input desktop with a cursor guard. Pass `background:false` / `user_data:"shared"` for a visible window or the normal save directory. Restart DSH and re-run `godot_run_project` after upgrading (instances below protocol 9 are rejected explicitly).
 
 ## Tools
 
@@ -131,7 +133,7 @@ After 100 consecutive commands, object count (1528), node count (10) and orphan 
 
 ### Coverage
 
-123 callable commands in total (60 with action branches, 63 direct; the server index has 124 including the internal `get_instance_info`), verified by domain:
+124 callable game commands in total (61 with action branches, 63 direct; the server index has 125 including the internal `get_instance_info`; plus the Node-side `command:"test"` test-plan mode in `godot_command`), verified by domain:
 
 **2D**: scene tree / UI / performance queries, keyboard and mouse injection, touch, property reads and writes, method calls, `eval`, scene instantiation and switching, physics frame stepping, signals, group and class search.
 
@@ -242,6 +244,24 @@ Selected the improvements from the independent `codex-godot-bridge` fork that ma
 
 Verified: **217 tests pass** (new `diagnostics` / `merge-v040` groups and expanded `launch-options`); `npm run check` passes; live Godot 4.8.stable runs verified deep freeze blocking an ALWAYS node and exact `step_frames` under freeze, `wait_for` conditions/nested path/timeout/freeze, `await_signal` freeze-on-emit, `ui` text click/typing/slider/toggle/select/`uv` click, `key_press` chords and look delta, `state` save/diff/restore, compact `get_scene_tree` paging/filters/snapshot diff, screenshot probes/compare/region, `capture_sequence` sheet and compare, `clip` signal trigger saving a structurally valid MJPEG AVI, `profile` events/mark/baseline delta/JSON/CSV, generic `run_sequence` command steps, and eval space vs mixed indentation.
 
+### Round seven: full merge of valuable items, patch version on the 2.0 baseline (0.2.3)
+
+On top of round six's engine-side capabilities, **all valuable Node-layer and launcher items** from the codex fork are merged into the DSH plugin, without any Codex/stdio MCP transport:
+
+- **Non-invasive launch**: bundled `plugin/launch.gd` (`--script`) starts the bridge outside the project, loads the scene and prints `GODOTTCP_READY`. It never edits `project.godot` or writes `autoload/mcp_interaction_server.gd` (`launch_mode:"launcher"` for new instances, `"adopted"` for existing ones).
+- **Save isolation (`user_data`)**: `session` (default, isolated temp profile per project kept across restarts in this session), `fresh` (new empty profile per launch, deleted after stop), or `shared` (normal OS saves), plus explicit `user_data_dir`; applied via isolated `APPDATA`/`LOCALAPPDATA` (`XDG_*`/`HOME` on other OSes).
+- **Windows private desktop + cursor guard**: `background` defaults to `true` on Windows, launching via PowerShell + C# (`plugin/windows/desktop.ps1` / `desktop.cs`) on a private non-input desktop with a restricted-window-station cursor guard; muted and capped at 60 FPS unless overridden; `background:false` restores a normal visible window.
+- **Test plans (`command:"test"`)**: `plan_path` or inline `steps`, `parameters`/`blocks`/`use`/`repeat` templates, `dry_run` preflight, typed `assert` (`delta`/`increased`/`decreased`/`approx`/`between`) and pixel `visual` thresholds, `validate_script`, `restart` regression, `failure_context` (tree diff + watch properties + perf + screenshot), `save_plan`, `report.json` and `artifacts_dir`. The upstream `impact` / `observe` / `regression` example plans run unmodified and pass.
+- **Output shaping & pagination**: `detail` (`compact`/`summary`/`verbose`), batch `results` (`all`/`failures`/`changes`/`essential`), `keep_indices`, `max_chars` (default 65536; oversized replies return `truncated:true` + alerts + preview), and `page` (`{path,limit,offset}` first, then `{cursor,offset,limit}` — 5-minute cache, **never re-runs commands**).
+- **64-bit integer precision**: ints beyond ±2^53 serialize as decimal strings on output and `{"$int64":"…"}` markers on input; plan files use `parseExact`.
+- **Screenshot & profile extras**: `max_width`/`max_height` aspect bounds, multi-frame `godot_screenshot` (`count` + `interval_frames`/`interval_ms`/`step_frames`/`delay_frames`, `layout:"sheet"`, `compare`), `godot_profile` `action:"sample"` (`duration_ms`/`frames` + `warmup_frames`), `pause`/`step` command aliases, `game_args` alias for `user_args`.
+- **Movie object & AVI verification**: `movie:{path,fps,max_frames}` (auto `--write-movie` + `--fixed-fps` + `--quit-after`, pixel budget guard, never overwrites existing files); stop parses RIFF/AVI `avih`/`idx1` and returns `movie:{finalized, frames, width, height, actual_fps, bytes}`.
+- **Stop modes & raw log paging**: `godot_stop_project` accepts `mode` (`request`/`quit`/`force`), `timeout_ms`, `force_on_timeout:false` (`pending`/`timed_out:true`), and returns `diagnostics.counts` + `healthy`. `godot_get_debug_output` adds `format:"both"`, `raw_offset` (with `scope:"all"`) and `max_chars`.
+
+Dependency note: `ajv` is declared as a dependency and loaded tolerantly (`createRequire` with fallback validation) so missing `node_modules` can never break screenshot/click/eval tools. Protocol is **9**; server index has 125 entries (including `get_instance_info`), 124 callable game commands (61 with actions, 63 direct) plus `command:"test"`. Duplicate/overlapping implementations were benchmarked on real Godot 4.8: for 12 consecutive 1920×1080 PNG screenshots, worker-thread async encoding (default `async:true`) sustained **113.8 FPS avg** with **17.0 ms p95** frame time vs **43.5 FPS** and **74.0 ms p95** for main-thread sync encoding — 2.6× the FPS and 4.3× lower p95 — so worker async stays the default. On a 2,000-node scene, full nested tree cost ~69 KB (26 ms), a 500-row compact page ~21 KB (14.5 ms), `changes_only` ~381 B (16 ms) and `summary` ~272 B (11 ms), so all tree modes remain available by parameter.
+
+Verified: `npm test` **224 tests pass** (including new `output-shape` suites); `npm run check` passes; live Godot 4.8.stable runs verified zero project file edits, private desktop/cursor launch and graceful stop, session/fresh profile persistence and cleanup, `pending` stop on timeout, unmodified codex `impact`/`observe`/`regression` plans, `$int64` round trips, output paging/truncation/batch filtering, multi-frame sheet screenshots, `profile sample`, and verified AVI output (`finalized:true`, exact frame count and `actual_fps`).
+
 ### Not covered
 
 Full bidirectional `multiplayer` (server ↔ client), `rpc`, the export branch, XR and mobile, long-run stability (longest single session about 50 minutes), and differences between editor-run and standalone runs.
@@ -280,7 +300,7 @@ Only one user-visible change: **0.2.0 requires DSH ≥ 0.3.0**. Tool names, para
 
 ```bash
 npm run check     # plugin contract
-npm test          # regression tests (parameter wrapper, await_signal, activation gate, batch, paths/screenshots/eval runtime, launch options/exit report/sequence tool, diagnostics/0.4.0 merge, JSON/validation/project generation — 217 tests)
+npm test          # regression tests (parameter wrapper, await_signal, activation gate, batch, paths/screenshots/eval runtime, launch options/exit report/sequence tool, diagnostics/merge, output shaping and test plans, JSON/validation/project generation — 224 tests)
 npm run docs:params   # regenerate the command/action index from the server source
 
 # on-machine regression that needs a Godot binary (signal argument passing; this project verifies on 4.8)

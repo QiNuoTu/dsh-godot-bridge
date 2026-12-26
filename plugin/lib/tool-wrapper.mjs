@@ -13,6 +13,7 @@
 
 import { defineTool as defineToolOfficial } from '@deepseek-ai/dsh-tools'
 import { normalizeResult } from './json.mjs'
+import { checkNumbers } from './numbers.mjs'
 import { renderResultBlocks } from './tool-output.mjs'
 
 /**
@@ -42,14 +43,27 @@ export function makeDefineTool(rt) {
       },
     }
     if (opt.timeoutMs) def.timeoutMs = opt.timeoutMs
+    const checkNumbersGuard = function (args) {
+      try {
+        checkNumbers(args ?? {})
+        return null
+      } catch (e) {
+        return normalizeResult({ error: String((e && e.message) || e) })
+      }
+    }
     if (opt.runtime) {
       // 运行时工具（godot_command / godot_screenshot）共享一个公共前置：
-      // 确保 9090 上有游戏应答，没有在跑时自愈式启动可推导的项目。
-      // 静态/无头工具不选这一档——它们从不需要游戏进程。
+      // 确保有游戏应答，没有在跑时自愈式启动可推导的项目。runtimeCheck
+      // 返回 false 的工具调用跳过该前置（例如 test 计划自行决定是否/如何启动）。
       def.execute = async function (args, exec) {
         try {
-          const guard = await rt.ensureGameService(args, exec)
-          if (guard && guard.error) return normalizeResult(guard)
+          const bad = checkNumbersGuard(args)
+          if (bad) return bad
+          const needsGame = typeof opt.runtimeCheck === 'function' ? opt.runtimeCheck(args) !== false : true
+          if (needsGame) {
+            const guard = await rt.ensureGameService(args, exec)
+            if (guard && guard.error) return normalizeResult(guard)
+          }
           return normalizeResult(await opt.execute(args, exec))
         } catch (e) {
           return { error: String((e && e.message) || e) }
@@ -58,6 +72,8 @@ export function makeDefineTool(rt) {
     } else {
       def.execute = async function (args, exec) {
         try {
+          const bad = checkNumbersGuard(args)
+          if (bad) return bad
           return normalizeResult(await opt.execute(args, exec))
         } catch (e) {
           return { error: String((e && e.message) || e) }
