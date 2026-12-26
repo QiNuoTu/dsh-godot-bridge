@@ -80,16 +80,19 @@ function splitActions(body) {
     let cur = null
     for (let i = mi + 1; i < body.length; i++) {
       const l = body[i]
-      if (isBlank(l)) { if (cur) cur.block.push(l); continue }
+      if (isBlank(l)) { if (cur) cur.push(l); continue }
       const ind = indentOf(l)
       if (ind <= base) break
-      const m = l.match(/^\t+"([a-z_0-9]+)"\s*:/)
+      // 支持多个标签共用同一分支：`"register", "update":`。
+      const m = l.match(/^\t+((?:"[a-z_0-9]+"\s*,\s*)*"[a-z_0-9]+")\s*:/)
       if (m && ind === base + 1) {
-        cur = { name: m[1], block: [l] }
-        result.push(cur)
+        const names = [...m[1].matchAll(/"([a-z_0-9]+)"/g)].map((x) => x[1])
+        const block = [l]
+        cur = block
+        for (const name of names) result.push({ name, block })
         continue
       }
-      if (cur) cur.block.push(l)
+      if (cur) cur.push(l)
     }
   }
   for (let i = 0; i < body.length; i++) {
@@ -252,11 +255,17 @@ function notesFor(source, command) {
     if (!line.startsWith('##')) break
     collected.unshift(line)
   }
-  return collected
-    .filter((line) => /^##\s*@note\s+/.test(line))
-    .map((line) => line.replace(/^##\s*@note\s+/, '').trim())
+  if (collected.length === 0) return []
+  if (!/^##\s*@note\s+/.test(collected[0])) return []
+  // `## @note` 后紧跟的多行 `## ...` 合并成一条（长约定要能写全，而不是只留首行）。
+  const joined = collected
+    .map((line) => line.replace(/^##\s?/, '').trim())
+    .filter((line) => line.length > 0)
+    .join(' ')
+    .replace(/^@note\s+/, '')
+    .trim()
+  return joined === '' ? [] : [joined]
 }
-
 for (const s of schema) {
   const actions = {}
   for (const a of s.actions) actions[a.name] = a.keys

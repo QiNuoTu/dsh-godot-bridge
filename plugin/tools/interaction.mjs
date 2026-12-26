@@ -265,6 +265,97 @@ function effectiveTimeout(params, baseTimeout) {
   return timeoutMs
 }
 
+/**
+ * 估算 run_sequence 的等待时间（毫秒），给 socket 超时留足余量：
+ * 帧类步骤按 40ms/帧（比 60fps 宽裕），等待类按字面值，每步加一点开销。
+ * 估算只用于放宽超时，不限制实际执行。
+ */
+export function estimateSequenceMs(steps) {
+  let ms = 0
+  if (!Array.isArray(steps)) return ms
+  for (const step of steps) {
+    if (!step || typeof step !== 'object') continue
+    ms += 100
+    if (Number.isFinite(Number(step.wait_ms))) ms += Math.max(0, Number(step.wait_ms))
+    if (Number.isFinite(Number(step.wait_seconds))) ms += Math.max(0, Number(step.wait_seconds)) * 1000
+    ms += Math.max(0, Number(step.wait_frames) || 0) * 40
+    ms += Math.max(0, Number(step.wait_physics_frames) || 0) * 40
+    if (Number.isFinite(Number(step.timeout_frames))) ms += Math.max(0, Number(step.timeout_frames)) * 40
+    if (Array.isArray(step.capture_frames)) {
+      let maxOffset = 0
+      for (const v of step.capture_frames) {
+        const n = Number(v)
+        if (Number.isFinite(n)) maxOffset = Math.max(maxOffset, n)
+      }
+      ms += maxOffset * 40 + 500
+    }
+    if (step.capture) ms += 400
+  }
+  return ms
+}
+
+/**
+ * 新增长耗时命令（capture_sequence / record_video / step_frames / run_sequence）
+ * 按帧数自动放宽超时，避免默认 15s 把正常的长序列提前判成 bridge timeout。
+ * 其他命令返回 0（不改变既有超时）。
+ */
+export function inferCommandTimeout(command, params) {
+  const p = params && typeof params === 'object' ? params : {}
+  if (command === 'capture_sequence') {
+    let maxFrame = 0
+    if (Array.isArray(p.frames)) {
+      for (const v of p.frames) maxFrame = Math.max(maxFrame, Number(v) || 0)
+    } else {
+      maxFrame = Math.max(0, Number(p.count) || 0) * Math.max(1, Number(p.every) || Number(p.interval) || 1)
+    }
+    return maxFrame * 40 + 12000
+  }
+  if (command === 'record_video') {
+    return Math.max(0, Number(p.frames) || 0) * 60 + 15000
+  }
+  if (command === 'step_frames') {
+    return Math.max(0, Number(p.frames) || 1) * 40 + 10000
+  }
+  if (command === 'run_sequence') {
+    return estimateSequenceMs(p.steps) + 15000
+  }
+  return 0
+}
+
+/** 去掉 ANSI 颜色码。 */
+function stripAnsiCodes(text) {
+  return String(text || '').replace(/\u001b\[[0-9;]*[A-Za-z]/g, '')
+}
+
+/** 从本次命令新增的调试输出里扫出 script / engine 错误与警告首行。 */
+function scanDebugErrors(text) {
+  const lines = stripAnsiCodes(text).split(/\r?\n/)
+  const scriptErrors = []
+  const engineErrors = []
+  const warnings = []
+  for (const raw of lines) {
+    const line = raw.trimEnd()
+    if (line.trim() === '') continue
+    if (/^(?:USER )?SCRIPT ERROR:/.test(line)) {
+      scriptErrors.push(line.trim().slice(0, 300))
+    } else if (/^(?:USER )?ERROR:/.test(line)) {
+      engineErrors.push(line.trim().slice(0, 300))
+    } else if (/^(?:USER )?WARNING:/.test(line)) {
+      warnings.push(line.trim().slice(0, 300))
+    }
+  }
+  return { scriptErrors, engineErrors, warnings }
+}
+
+/** 把运行中的中止诊断统一成 transport timeout 的样子。 */
+function timeoutForCommand(rt, command, timeoutMs) {
+  if (typeof rt.debuggerTrapResult === 'function') {
+    const trapped = rt.debuggerTrapResult(command)
+    if (trapped !== null && trapped !== undefined) return trapped
+  }
+  return evalTimeoutResult(command, timeoutMs)
+}
+
 /** 校验并归一化 commands 数组，错误在发请求前就返回，不浪费一次往返。 */
 function normalizeBatch(items) {
   if (!Array.isArray(items)) return { error: 'commands must be an array of {command, params} items' }
@@ -305,7 +396,7 @@ export function createInteractionTools(defineTool, rt) {
   return [
     defineTool({
       name: 'godot_command',
-      description: 'Send a command to the running game through its interaction server (auto-starts the derivable project when nothing answers, same as godot_run_project). Returns the game response JSON verbatim; relative project_path values resolve against the workspace root. BATCH: pass commands=[{command, params}, ...] (or command names) to run several commands in ONE tool call and ONE round trip; returns {success, count, results:[{command, ...response}, ...]} in order. For an unfamiliar command run godot_command_spec first: it gives that command\'s actions and parameter keys, and a misspelled key comes back with warnings plus accepted_keys. eval wraps your snippet in `func _run():` and returns its value - write `return expr` (a bare expression only produces null). In eval GDScript: quote dictionary keys ({"need": 1}, not {need: 1}); do not use `:=` on a Variant (dict.get()/array[i]) - write `var x: Variant = ...` or plain `=`; if/for/while declare block-scoped variables; `$Path`/`self` refer to a detached Node, use get_tree().root.get_node("/root/..."). eval runtime errors (including a null result) are scraped from engine stderr and attached as runtime_error(s) with a hint; do not queue_free() a node while its _input/_process callback is running - defer it. click accepts node_path (Control centre or Node3D unprojected position) or world_position instead of guessed 3D screen x/y. key_press `key` is a one-frame tap (auto-released); to hold use `action` + pressed; if a UI handler ignores a key try route:"viewport" or the matching action. await_signal registers a listener and returns a token you poll with await_signal_poll - it does not block. Never launch Godot via pwsh/bash (signal 11); use godot_run_project, and call godot_stop_project when the development round is finished.',
+      description: 'Send a command to the running game through its interaction server (auto-starts the derivable project when nothing answers, same as godot_run_project). Returns the game response JSON verbatim; relative project_path values resolve against the workspace root. BATCH: pass commands=[{command, params}, ...] (or command names) to run several commands in ONE tool call and ONE round trip; returns {success, count, results:[{command, ...response}, ...]} in order. For an unfamiliar command run godot_command_spec first: it gives that command\'s actions and parameter keys, and a misspelled key comes back with warnings plus accepted_keys. eval wraps your snippet in `func _run():` and returns its value - write `return expr` (a bare expression only produces null). In eval GDScript: quote dictionary keys ({"need": 1}, not {need: 1}); do not use `:=` on a Variant (dict.get()/array[i]) - write `var x: Variant = ...` or plain `=`; if/for/while declare block-scoped variables; `$Path`/`self` refer to a detached Node, use get_tree().root.get_node("/root/..."). eval runtime errors (including a null result) are scraped from engine stderr and attached as runtime_error(s) with a hint; do not queue_free() a node while its _input/_process callback is running - defer it. click accepts node_path (Control centre or Node3D unprojected position) or world_position instead of guessed 3D screen x/y. key_press `key` is a one-frame tap (auto-released); to hold use `action` + pressed; if a UI handler ignores a key try route:"viewport" or the matching action. await_signal registers a listener and returns a token you poll with await_signal_poll - it does not block. FRAME/TIME CONTROL: pause_game freezes the tree; step_frames advances exact frames deterministically (physics:true for physics ticks); capture_sequence saves exact frame offsets (frames:[0,3,6] or count+every) to save_dir (auto-steps while paused); record_video saves frames as an image sequence + manifest; capture_on_event saves screenshots when a condition expression or node signal fires, then poll capture_on_event_poll; run_sequence executes a scripted test sequence with keys/waits/eval/click/assert/wait_until/capture_frames/check_errors in one call; screenshot supports format:"jpg", quality, region, width/height/scale and return_image:false (disk only); get_scene_tree supports root_path, max_depth, type_filter, name_filter, summary and changes_only; profile samples per-frame performance and exports JSON/CSV (save_path); ui_regions registers/queries/clicks semantic UI regions for custom-drawn HUDs; quit asks the game to exit gracefully (NOTIFICATION_WM_CLOSE_REQUEST cleanup). Never launch Godot via pwsh/bash (signal 11); use godot_run_project, and call godot_stop_project when the development round is finished (it reports exit_report with leaks/errors).',
       properties: {
         command: { type: 'string', enum: COMMANDS, description: 'Command to execute in the game (omit when using commands)' },
         params: { type: 'object', additionalProperties: true, description: 'Command parameters as documented for that command (node_path, property, code, x/y, etc.)' },
@@ -325,7 +416,9 @@ export function createInteractionTools(defineTool, rt) {
           if (normalized.error) return { error: normalized.error }
           const items = normalized.items
           let timeoutMs = Number(args.timeout_ms) > 0 ? Number(args.timeout_ms) : 15000
-          for (const item of items) timeoutMs = Math.max(timeoutMs, effectiveTimeout(item.params, timeoutMs))
+          for (const item of items) {
+            timeoutMs = Math.max(timeoutMs, effectiveTimeout(item.params, timeoutMs), inferCommandTimeout(item.command, item.params))
+          }
           const mark = markDebugOutput(rt)
           const resp = await rt.runGameCommand('batch', { commands: items }, timeoutMs, exec.signal)
           if (isTransportTimeout(resp)) {
@@ -374,7 +467,7 @@ export function createInteractionTools(defineTool, rt) {
         }
         const command = args.command
         const params = args.params || {}
-        const timeoutMs = effectiveTimeout(params, args.timeout_ms)
+        const timeoutMs = Math.max(effectiveTimeout(params, args.timeout_ms), inferCommandTimeout(command, params))
         const mark = markDebugOutput(rt)
         const resp = await rt.runGameCommand(command, params, timeoutMs, exec.signal)
 
@@ -414,10 +507,18 @@ export function createInteractionTools(defineTool, rt) {
 
     defineTool({
       name: 'godot_screenshot',
-      description: 'Capture the current game viewport as a PNG and return it as an inline image block the model can actually look at (when the host attachment service is available; the same JSON also carries an image ref), alongside { success, path, width, height }. Pass save_path (absolute OS path or user://) to have the game write the file itself - missing parent directories are created automatically, and errors name the Godot error + hint instead of a bare error 7. Without save_path it returns { success, width, height, data } (base64) and still attaches the inline image; a large base64 data field is omitted from the model-facing text copy. Relative project_path values resolve against the workspace root. If no game is answering, automatically starts the derivable Godot project first (same behavior as godot_command).',
+      description: 'Capture the current game viewport as an image and return it as an inline image block the model can look at (when the host attachment service is available; the JSON also carries an image ref), alongside { success, path, width, height, format }. Pass save_path (absolute OS path or user://) to have the game write the file itself - missing parent directories are created automatically, errors name the Godot error + hint instead of a bare error 7. Options: format "png" (default) or "jpg"/"jpeg"; quality 1-100 for jpg; region {x,y,width,height} crops; width/height resize (one side preserves aspect) or scale; async (default true) encodes/writes on a worker thread so the game keeps rendering. return_image:false keeps the file on disk only and skips inline attachment/base64 (requires save_path; saves context and is best for performance runs). Without save_path it returns { success, width, height, data } (base64) and still attaches the inline image; the model-facing text copy omits the base64. Relative project_path values resolve against the workspace root. If no game is answering, automatically starts the derivable Godot project first (same behavior as godot_command).',
       imageOutput: true,
       properties: {
-        save_path: { type: 'string', description: 'Absolute OS path or a user:// path for the PNG (e.g. C:/tmp/shots/shot.png). Missing parent directories are created by the game. Preferred: the game writes it directly and returns the path. res:// is read-only while the game runs.' },
+        save_path: { type: 'string', description: 'Absolute OS path or a user:// path for the image (e.g. C:/tmp/shots/shot.png). Missing parent directories are created by the game. Preferred: the game writes it directly and returns the path. res:// is read-only while the game runs.' },
+        format: { type: 'string', enum: ['png', 'jpg', 'jpeg'], description: 'Image format. Default png; inferred from save_path extension when given. jpg is much faster/smaller for sequences.' },
+        quality: { type: 'number', description: 'JPEG quality 1-100 (default 90; ignored for png).' },
+        region: { type: 'object', additionalProperties: true, description: 'Crop rectangle in viewport pixels: {x, y, width, height}.' },
+        width: { type: 'number', description: 'Resize captured image to this width (height keeps aspect unless both given).' },
+        height: { type: 'number', description: 'Resize captured image to this height.' },
+        scale: { type: 'number', description: 'Resize factor, e.g. 0.5 (cannot be combined with width/height).' },
+        return_image: { type: 'boolean', description: 'Default true. false = disk only: do not attach/return image data (requires save_path).' },
+        async: { type: 'boolean', description: 'Default true: encode/write on a worker thread so the game keeps rendering instead of stalling the main thread.' },
         project_path: { type: 'string', description: 'Godot project path to start when no game is running (default: session workspace if it holds project.godot; relative values resolve against it)' },
       },
       timeoutMs: 60000,
@@ -429,34 +530,195 @@ export function createInteractionTools(defineTool, rt) {
         if (args.save_path !== undefined && args.save_path !== null && String(args.save_path).length > 0) {
           params.save_path = String(args.save_path)
         }
+        if (typeof args.format === 'string' && args.format.length > 0) params.format = args.format
+        if (Number.isFinite(Number(args.quality)) && Number(args.quality) > 0) params.quality = Number(args.quality)
+        if (Number.isFinite(Number(args.width)) && Number(args.width) > 0) params.width = Number(args.width)
+        if (Number.isFinite(Number(args.height)) && Number(args.height) > 0) params.height = Number(args.height)
+        if (Number.isFinite(Number(args.scale)) && Number(args.scale) > 0) params.scale = Number(args.scale)
+        if (args.region && typeof args.region === 'object' && !Array.isArray(args.region)) params.region = args.region
+        if (typeof args.return_image === 'boolean') params.return_image = args.return_image
+        if (typeof args.async === 'boolean') params.async = args.async
         const resp = await rt.runGameCommand('screenshot', params, 20000, exec.signal)
         if (!resp || !resp.success) {
           if (resp && typeof resp === 'object') return resp
           return { error: 'screenshot failed' }
         }
-        // 可视化回传：把 PNG 存进 DSH 附件服务，让 output.render 追加 image block。
+        // return_image:false —— 只要文件落盘，不读回、不塞 base64、不附加图片。
+        if (args.return_image === false) return resp
+        // 可视化回传：把图片存进 DSH 附件服务，让 output.render 追加 image block。
         // 宿主没有该服务时保持原 JSON；失败也不影响截图本身。
         if (typeof rt.saveImageAttachment === 'function') {
+          const isJpg = resp.format === 'jpg' || params.format === 'jpg' || params.format === 'jpeg'
+          const mediaType = isJpg ? 'image/jpeg' : 'image/png'
+          const name = isJpg ? 'screenshot.jpg' : 'screenshot.png'
           let attached = null
           if (typeof resp.path === 'string' && resp.path.length > 0) {
             attached = await rt.saveImageAttachment({
               path: typeof resp.resolved_path === 'string' && resp.resolved_path.length > 0 ? resp.resolved_path : resp.path,
-              mediaType: 'image/png',
-              name: 'screenshot.png',
+              mediaType: mediaType,
+              name: name,
             }, exec.signal)
           } else if (typeof resp.data === 'string' && resp.data.length > 0) {
             attached = await rt.saveImageAttachment({
               base64: resp.data,
-              mediaType: 'image/png',
-              name: 'screenshot.png',
+              mediaType: mediaType,
+              name: name,
             }, exec.signal)
           }
           if (attached && attached.ok && attached.image) {
             resp.image = attached.image
           } else if (attached && attached.error) {
-            resp.image_note = 'inline image unavailable: ' + attached.error + ' (use save_path and open the PNG, or read_image on it)'
+            resp.image_note = 'inline image unavailable: ' + attached.error + ' (use save_path and open the image, or read_image on it)'
           }
         }
+        return resp
+      },
+    }),
+
+    defineTool({
+      name: 'godot_run_sequence',
+      description: 'Run a scripted automation / regression sequence inside the running game in ONE tool call. steps is an ordered array of step objects (one kind per step): {"key":"Space"} / {"key_hold":"D"} / {"key_release":"D"} (key is a one-frame tap; optional route:"input"|"viewport" on key only); {"action":"jump","pressed":true|false}; {"wait_frames":30} / {"wait_physics_frames":10} / {"wait_ms":500} / {"wait_seconds":0.5}; {"wait_until":"<GDScript expr>","timeout_frames":120}; {"eval":"return ...","store":"name"} (same wrapper rules as eval, result stored in vars[name]); {"assert":"destroyed_panels >= 5","base_path":"/root/Main","message":"..."} (GDScript expression evaluated against current_scene unless base_path; also works at any point, not only at the end); {"click":"/root/Main/Button"} or {"click":{"x":100,"y":200}}; {"capture":true} / {"capture_frames":[10,30,60]} (images saved under save_dir as <prefix>_s<step>_f<offset>.<ext>; frame offsets are relative to that step; while paused these advance exact frames); {"check_errors":true} (the plugin scans game stdout/stderr captured during the whole sequence and passes only when there are no script/engine errors). Reply returns {success, steps, assertions, captures, vars, errors, perf_start, perf_end, elapsed_ms} plus assertions totals, observed error counts, and check_errors verdict when requested; assertion failures/step errors make success:false but do not stop the sequence unless stop_on_fail:true. save_dir is required when any capture step is used. attach:"last" (default) attaches the last capture as an inline image block; "none" skips it. A non-zero elapsed is measured in the game; long waits/captures are covered by automatic timeout inference (override with timeout_ms).',
+      required: ['steps'],
+      properties: {
+        steps: { type: 'array', items: { type: 'object', additionalProperties: true }, description: 'Ordered test steps; see the tool description for every step kind and its keys.' },
+        save_dir: { type: 'string', description: 'Directory for capture steps: absolute OS path or user:// path (created if missing). Required when steps contain capture or capture_frames.' },
+        prefix: { type: 'string', description: 'File name prefix for captures (default "seq"); files are <prefix>_s<step>_f<offset>.<ext>.' },
+        format: { type: 'string', enum: ['jpg', 'jpeg', 'png'], description: 'Capture format (default "jpg", quality 85 for speed).' },
+        quality: { type: 'number', description: 'JPEG quality 1-100 for captures.' },
+        width: { type: 'number', description: 'Resize captured images to this width.' },
+        height: { type: 'number', description: 'Resize captured images to this height.' },
+        scale: { type: 'number', description: 'Resize captures by this factor (e.g. 0.5).' },
+        region: { type: 'object', additionalProperties: true, description: 'Crop captures to {x, y, width, height} in viewport pixels.' },
+        stop_on_fail: { type: 'boolean', description: 'Default false: keep running remaining steps after a failed assertion/step so the whole report is collected. true aborts at the first failure.' },
+        attach: { type: 'string', enum: ['last', 'none'], description: 'Default "last": attach the last successful capture as an inline image block (when the host supports attachments). "none" returns paths only.' },
+        timeout_ms: { type: 'number', description: 'Override the automatic socket timeout (default: estimated from waits/frames + 15s).' },
+        project_path: { type: 'string', description: 'Godot project path to start when no game is running (default: session workspace if it holds project.godot).' },
+      },
+      timeoutMs: 300000,
+      runtime: true,
+      async execute(args, exec) {
+        const steps = Array.isArray(args.steps) ? args.steps : null
+        if (!steps || steps.length === 0) {
+          return { error: 'steps is required: a non-empty array of step objects' }
+        }
+        const params = { steps: steps }
+        if (typeof args.save_dir === 'string' && args.save_dir.length > 0) params.save_dir = args.save_dir
+        if (typeof args.prefix === 'string' && args.prefix.length > 0) params.prefix = args.prefix
+        if (typeof args.format === 'string' && args.format.length > 0) params.format = args.format
+        if (Number.isFinite(Number(args.quality)) && Number(args.quality) > 0) params.quality = Number(args.quality)
+        if (Number.isFinite(Number(args.width)) && Number(args.width) > 0) params.width = Number(args.width)
+        if (Number.isFinite(Number(args.height)) && Number(args.height) > 0) params.height = Number(args.height)
+        if (Number.isFinite(Number(args.scale)) && Number(args.scale) > 0) params.scale = Number(args.scale)
+        if (args.region && typeof args.region === 'object' && !Array.isArray(args.region)) params.region = args.region
+        if (typeof args.stop_on_fail === 'boolean') params.stop_on_fail = args.stop_on_fail
+        const timeoutMs = Math.max(
+          inferCommandTimeout('run_sequence', params) + 5000,
+          Number(args.timeout_ms) > 0 ? Number(args.timeout_ms) : 20000,
+        )
+        const mark = markDebugOutput(rt)
+        const resp = await rt.runGameCommand('run_sequence', params, timeoutMs, exec.signal)
+        if (isTransportTimeout(resp)) return timeoutForCommand(rt, 'run_sequence', timeoutMs)
+        if (!resp || typeof resp !== 'object') return resp
+        if (resp.error) return resp
+        const scan = scanDebugErrors(readDebugSegment(rt, mark))
+        const wantsErrorCheck = steps.some(function (s) { return s && typeof s === 'object' && s.check_errors === true })
+        let success = resp.success !== false
+        if (wantsErrorCheck) {
+          const passed = scan.scriptErrors.length === 0 && scan.engineErrors.length === 0
+          const check = {
+            passed: passed,
+            script_errors: scan.scriptErrors.length,
+            engine_errors: scan.engineErrors.length,
+            warnings: scan.warnings.length,
+          }
+          if (scan.scriptErrors.length > 0) check.script_error_samples = scan.scriptErrors.slice(0, 5)
+          if (scan.engineErrors.length > 0) check.engine_error_samples = scan.engineErrors.slice(0, 5)
+          resp.check_errors = check
+          if (Array.isArray(resp.steps)) {
+            for (const entry of resp.steps) {
+              if (entry && entry.kind === 'check_errors') {
+                entry.passed = passed
+                entry.ok = passed
+              }
+            }
+          }
+          if (!passed) {
+            success = false
+            if (!resp.error) {
+              resp.error = 'check_errors failed: ' + scan.scriptErrors.length + ' script error(s), '
+                + scan.engineErrors.length + ' engine error(s) captured during the sequence'
+            }
+          }
+        } else if (scan.scriptErrors.length > 0 || scan.engineErrors.length > 0) {
+          resp.observed_errors = {
+            script_errors: scan.scriptErrors.length,
+            engine_errors: scan.engineErrors.length,
+            samples: scan.scriptErrors.concat(scan.engineErrors).slice(0, 5),
+          }
+        }
+        resp.success = success
+        if (Array.isArray(resp.assertions)) {
+          const total = resp.assertions.length
+          let passedCount = 0
+          for (const a of resp.assertions) {
+            if (a && a.passed === true) passedCount++
+          }
+          resp.assertions_total = total
+          resp.assertions_passed = passedCount
+          resp.assertions_failed = total - passedCount
+        }
+        if (args.attach !== 'none' && typeof rt.saveImageAttachment === 'function' && Array.isArray(resp.captures) && resp.captures.length > 0) {
+          let last = null
+          for (let i = resp.captures.length - 1; i >= 0; i--) {
+            const c = resp.captures[i]
+            if (c && c.ok !== false && typeof c.path === 'string' && c.path.length > 0) { last = c; break }
+          }
+          if (last) {
+            const isJpg = last.format === 'jpg' || /\.jpe?g$/i.test(last.path)
+            const attached = await rt.saveImageAttachment({
+              path: typeof last.resolved_path === 'string' && last.resolved_path.length > 0 ? last.resolved_path : last.path,
+              mediaType: isJpg ? 'image/jpeg' : 'image/png',
+              name: isJpg ? 'sequence-last.jpg' : 'sequence-last.png',
+            }, exec.signal)
+            if (attached && attached.ok && attached.image) {
+              resp.image = attached.image
+            } else if (attached && attached.error) {
+              resp.image_note = 'inline image unavailable: ' + attached.error + ' (capture files are still on disk; open their paths)'
+            }
+          }
+        }
+        return resp
+      },
+    }),
+
+    defineTool({
+      name: 'godot_profile',
+      description: 'Collect per-frame performance statistics from the running game (in-engine sampling, not socket polling). action is required: "start" clears old samples and begins sampling (interval_frames default 1; max_samples default 18000); "stop" ends sampling and returns summary {frames, duration_ms, avg_fps, min_fps, max_fps, fps_1pct_low, fps_0p1pct_low, frame_ms{avg,median,p95,p99,max}, cpu_process_ms{avg,max}, physics_ms{avg,max}, memory_static_bytes{start,end,delta,peak}, objects/nodes/orphan_nodes{start,end,delta}, draw_calls{avg,max}, primitives{avg,max}, video_mem_bytes{start,end,delta}} plus slowest_frames; pass save_path (".json" or ".csv", extension or output_format picks format, missing directories created) to write the full per-frame series (include_series:true also returns it in series); "status" gives active/samples/elapsed_ms; "reset" stops and clears. 1% / 0.1% lows average the slowest 1% / 0.1% frames (at least one frame).',
+      required: ['action'],
+      properties: {
+        action: { type: 'string', enum: ['start', 'stop', 'status', 'reset'], description: 'start sampling, stop + report, status, or reset.' },
+        save_path: { type: 'string', description: 'For action "stop": absolute OS path or user:// path to write the full report (.json with summary+slowest+samples, or .csv per-frame rows).' },
+        output_format: { type: 'string', enum: ['json', 'csv'], description: 'Explicit save format (otherwise inferred from save_path extension; default json).' },
+        include_series: { type: 'boolean', description: 'Include the full per-frame sample array in the stop reply (default false; still written to save_path).' },
+        interval_frames: { type: 'number', description: 'For action "start": sample every N frames (default 1; 1 is required for accurate 1% lows).' },
+        max_samples: { type: 'number', description: 'For action "start": stop sampling automatically after this many samples (default 18000).' },
+        top_slowest: { type: 'number', description: 'For action "stop": how many slowest frames to list (default 10, max 100).' },
+        timeout_ms: { type: 'number', description: 'Socket timeout override (default 30000).' },
+        project_path: { type: 'string', description: 'Godot project path to start when no game is running.' },
+      },
+      timeoutMs: 120000,
+      runtime: true,
+      async execute(args, exec) {
+        const params = { action: args.action }
+        if (typeof args.save_path === 'string' && args.save_path.length > 0) params.save_path = args.save_path
+        if (typeof args.output_format === 'string' && args.output_format.length > 0) params.output_format = args.output_format
+        if (typeof args.include_series === 'boolean') params.include_series = args.include_series
+        if (Number.isFinite(Number(args.interval_frames)) && Number(args.interval_frames) >= 1) params.interval_frames = Number(args.interval_frames)
+        if (Number.isFinite(Number(args.max_samples)) && Number(args.max_samples) >= 1) params.max_samples = Number(args.max_samples)
+        if (Number.isFinite(Number(args.top_slowest)) && Number(args.top_slowest) >= 0) params.top_slowest = Number(args.top_slowest)
+        const timeoutMs = Number(args.timeout_ms) > 0 ? Number(args.timeout_ms) : 30000
+        const resp = await rt.runGameCommand('profile', params, timeoutMs, exec.signal)
+        if (isTransportTimeout(resp)) return timeoutForCommand(rt, 'profile', timeoutMs)
         return resp
       },
     }),

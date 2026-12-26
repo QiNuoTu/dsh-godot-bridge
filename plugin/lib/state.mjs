@@ -24,6 +24,13 @@ export function setGodot(next) {
   godot = next
 }
 
+/** 最近一次受管实例的退出诊断报告（godot_stop_project 之后仍可读取）。 */
+export let lastExitReport = null
+
+export function setLastExitReport(next) {
+  lastExitReport = next
+}
+
 /** 读取当前实例（等价于直接 import godot，仅为可读性提供）。 */
 export function getGodot() {
   return godot

@@ -2,7 +2,7 @@
 
 # dsh-godot-bridge
 
-[![version](https://img.shields.io/badge/version-0.2.2-58a6ff?style=flat-square)](https://github.com/QiNuoTu/dsh-godot-bridge/releases)
+[![version](https://img.shields.io/badge/version-0.3.0-58a6ff?style=flat-square)](https://github.com/QiNuoTu/dsh-godot-bridge/releases)
 [![DSH](https://img.shields.io/badge/DSH-0.3.0%20~%200.4.0-1f6feb?style=flat-square)](https://github.com/deepseek-ai/deepseek-harness)
 [![Godot](https://img.shields.io/badge/Godot-4.8-478cbf?style=flat-square&logo=godotengine&logoColor=white)](https://godotengine.org)
 [![license](https://img.shields.io/badge/license-MIT-3fb950?style=flat-square)](LICENSE)
@@ -61,13 +61,15 @@ dsh plugin --profile web add github:QiNuoTu/dsh-godot-bridge
 > 升级到 0.1.7 之后请重启 DSH 并重新 `godot_run_project`：游戏内 autoload 协议升到了 4，旧实例会被明确拒绝而不是静默接管。
 >
 > 从 0.1.x 升到 0.2.0 时同样要重启 DSH：DSH 侧要从 0.2.2/0.2.3 升到 0.3.0，插件的注册方式也换了一套（见上面的黄色说明）。工具名、参数、返回值都没变，技能与开关行为也没变。
+>
+> 从 0.2.x 升到 0.3.0 后重启 DSH 并重新 `godot_run_project`：协议升到 8，旧实例会被明确拒绝并重写 `autoload/mcp_interaction_server.gd`。新增的 `godot_run_sequence` / `godot_profile` 两个工具与其他既有工具一样受技能门禁管理；既有工具与命令保持兼容。
 
 ## 工具
 
 | 分组 | 工具 |
 |---|---|
 | 引擎与实例 | `godot_set_engine_path` · `godot_ping` · `godot_run_project` · `godot_stop_project` · `godot_get_debug_output` |
-| 运行时交互 | `godot_command` · `godot_screenshot` · `godot_command_spec` |
+| 运行时交互 | `godot_command` · `godot_screenshot` · `godot_command_spec` · `godot_run_sequence` · `godot_profile` |
 | 无头执行 | `godot_run_headless` · `godot_headless_op` · `godot_validate_script` |
 | 项目与导出 | `godot_project_op` —— 一个入口七个分支：`create_project` · `create_script` · `set_setting` · `manage_autoloads` · `manage_input_map` · `manage_export_presets` · `export` |
 
@@ -88,7 +90,7 @@ dsh plugin --profile web add github:QiNuoTu/dsh-godot-bridge
 
 `godot-4-development` 拆成「主文件 + 24 份参考」：主文件只留必读部分（核心概念、渲染器选型）与两张索引，加载约 1,365 token；20 个领域（平台导出、编辑器、2D/3D 图形与物理、着色器、脚本、音频、导入、输入、导航、网络、国际化、窗口、移动端/XR、GUI、动画、文件、杂项）各一份，加上项目结构、工作流、节点选型、代码模板四份通用参考，都在 `references/` 下（每份 0.5–1.5 KB），用到哪个读哪个。
 
-- **12 个 `godot_*` 工具**只对「加载过任一技能」的 agent 可见。加载方式有两种：模型按描述自行调用 `skill`，或用户直接输入 `/godot-bridge` 或 `/godot-4-development`。`resume` / `fork` 之后靠请求头里保留的 `godot_*` 声明恢复，不需要重新加载。
+- **14 个 `godot_*` 工具**只对「加载过任一技能」的 agent 可见。加载方式有两种：模型按描述自行调用 `skill`，或用户直接输入 `/godot-bridge` 或 `/godot-4-development`。`resume` / `fork` 之后靠请求头里保留的 `godot_*` 声明恢复，不需要重新加载。
 - 机制换成了 0.3 的写法：工具注册进独立的 `AgentToolRegistry`，再按 agent 用 `set(agent, names)` 声明它当下能看到哪些名字（0.2 的 `register(tool, { when })` 单步条件已被 DSH 移除）。因此门禁是**按 agent 生效**的：模型在别的会话里没加载过技能，那个会话就看不到这些工具，也不为它们付 token。
 - 约束与工具由同一份状态驱动。宿主没有 `skills` 服务时自动退回常驻提示词小节 + 工具始终可见，行为与旧版一致。`skills` 是可选依赖，不在入口的 `inject` 数组里——缺少它不会让插件整行静默不加载。
 - 兜底四条：`skills` 服务缺失、技能注册失败、`skill` 工具本身不可见、技能注册成功但加载失败——任何一条都会把名单恢复成「全部工具」。宁可多花钱，也不让插件变砖。
@@ -126,7 +128,7 @@ dsh plugin --profile web add github:QiNuoTu/dsh-godot-bridge
 
 ### 覆盖范围
 
-命令总量 109 条可调用命令（54 条带 action 分支 + 55 条直连；服务端索引共 110 条，另含内部 `get_instance_info`），按域验证：
+命令总量 119 条可调用命令（56 条带 action 分支 + 63 条直连；服务端索引共 120 条，另含内部 `get_instance_info`），按域验证：
 
 **2D**：场景树 / UI / 性能查询、键盘与鼠标注入、触屏、属性读写、方法调用、`eval`、场景实例化与切换、物理帧步进、信号、组与类搜索。
 
@@ -200,6 +202,22 @@ dsh plugin --profile web add github:QiNuoTu/dsh-godot-bridge
 
 验证：**163 条测试通过**（新增 `project-path` / `screenshot-output` / `eval-runtime` 三组）；本机 Godot 4.8.stable（Steam 构建）实跑验证了窗口态截图自动建深层目录与 `user://` 解析、相对路径与 `res://` 的可读错误、`--import` 真正生成 `.import`、fps 首读不再为 1，以及 `SCRIPT ERROR` 运行时输出格式。
 
+### 第五轮：真实项目反馈的九项增强（0.3.0）
+
+| 问题 | 修复 |
+|---|---|
+| `godot_stop_project` 直接终止进程，绕过游戏自己的关闭清理；资源泄漏时退出码仍为 0，容易误判 | 新增 `quit` 命令：先向整棵树发 `NOTIFICATION_WM_CLOSE_REQUEST` 并发出 `Window.close_requested`，游戏按自己的关闭流程释放音频/资源后自行退出；`godot_stop_project` 默认 graceful（等待 `grace_ms`=3000，超时才 terminate），并返回 `exit_report`：`exit_method` / `exit_code` / `runtime_seconds` / `avg_fps` / 脚本与引擎错误 / 警告 / `orphan_nodes` / `leaked_objects` / `leaked_resources`（verbose 下带资源名）/ 退出阶段日志摘录 / `clean_shutdown` / `hint` |
+| 连续截图拖低 FPS；只能回 base64 | `screenshot` 新增 `format`（png/jpg）、`quality` 1-100、`region` 裁剪、`width`/`height`/`scale` 缩放、`return_image:false`（只落盘，不返回/不回传图片）、`async`（默认 true，编码与写盘在 worker 线程，主线程继续渲染）；捕获点改为 `RenderingServer.frame_post_draw`，不再多等一帧 |
+| 缺少精确时间控制，爆炸只持续 0.8s 很容易错过 | 新增 `pause_game`、`step_frames`（解冻恰好一帧后重新暂停，逐帧确定）、`capture_sequence`（指定帧偏移/步长连续落盘）、`record_video`（逐帧图片序列 + manifest；另有启动参数 `movie_path` 走 Godot `--write-movie` 录 AVI）、`capture_on_event` + `capture_on_event_poll`（条件表达式或节点信号触发，按 `post_frames` 抓帧，支持冷却/超时/取消） |
+| 场景树 206 个节点就 1.08 万字符 | `get_scene_tree` 支持 `root_path`、`max_depth`、`type_filter`（子类匹配）、`name_filter`（`*`/`?` 通配）、`summary`（只回结构与类型统计）、`changes_only`（与上次同 `root_path` 结果增量 diff：added/removed/type_changed） |
+| 缺少自动化测试序列与断言 | 新增 `run_sequence` 命令与 `godot_run_sequence` 工具：`key` / `key_hold` / `key_release` / `action` / `wait_frames` / `wait_physics_frames` / `wait_ms` / `wait_seconds` / `wait_until` / `eval`+`store` / `click` / `assert` / `capture` / `capture_frames` / `check_errors` 一次提交；返回 assertions、captures、vars、errors、perf_start/end 与 elapsed；插件侧抓取本次命令新增的 SCRIPT ERROR/ERROR 供 `check_errors` 断言 |
+| 启动参数不能带 `--verbose` / 游戏自定义参数 / 分辨率 / 固定帧率 / 独立存档 | `godot_run_project` 新增 `verbose`、`user_args`（经 `--` 传入，`OS.get_cmdline_user_args()` 可读）、`resolution`、`position`、`fixed_fps`、`max_fps`、`movie_path`、`user_data_dir`（覆盖 APPDATA/XDG_DATA_HOME/HOME 隔离 `user://`，不碰玩家真实存档）；全部在启动前校验并在回执 `launch_options` 里确认 |
+| 性能只能看瞬时快照 | 新增 `profile` 命令与 `godot_profile` 工具：`start` / `stop` / `status` / `reset`，引擎内逐帧采样，返回平均/最低/最高 FPS、1% Low、0.1% Low、帧时间 avg/median/p95/p99/max、CPU/物理耗时、内存/对象/节点/孤立节点趋势、Draw Calls/三角面、显存，附最慢帧列表；可导出 `.json` 或 `.csv` 全量逐帧序列 |
+| 自定义绘制的 HUD 没有可点击节点 | 新增 `ui_regions` 命令与游戏侧 API `McpInteractionServer.register_ui_region / unregister_ui_region / clear_ui_regions / get_ui_region(s)`：注册 `id`、`label`、`rect`（或 Control `node_path` 自动取屏幕矩形）、`state`、`enabled`、`visible`、`method`/`signal_name`；`click` 模式在中心注入真实鼠标按下/抬起（自定义 `_input`/`_gui_input` 能收到），`invoke` 模式调用方法或发信号，并触发服务器 `ui_region_activated` 信号 |
+| 新能力查不到参数契约 | 所有新命令进入 `godot_command_spec` 与 `references/parameters.md` 索引；协议升到 8，旧实例被明确拒绝；`COMMANDS` 枚举同步到 119 条 |
+
+验证：`npm test` **203 条全部通过**（新增 `launch-options` / `exit-report` / `sequence-tool` 三组）；`npm run check` 通过；本机 **Godot 4.8.stable** 实跑验证了：优雅退出（游戏 `NOTIFICATION_WM_CLOSE_REQUEST` 清理日志进入 `exit_report`）、verbose 下泄漏对象/资源名与退出阶段日志、`grace_ms` 超时强制终止、带 `leak` 用户参数与 `resolution` / `verbose` 启动、`user_data_dir` 隔离（`get_instance_info.user_dir` 落在隔离根内）、`step_frames` 5 帧恰好推进 5 帧、暂停态 `capture_sequence`、`record_video` + manifest、`profile` JSON/CSV、`ui_regions` 真实鼠标点击落到自定义 `_input`、`run_sequence` 断言/捕获/运行时 `SCRIPT ERROR` 检查、`capture_on_event` 条件/带参信号/超时/取消，以及 `--write-movie` 录出 AVI（注意 `--write-movie` 需要窗口渲染，`--headless` 下 Godot 的 dummy 渲染器会崩溃）。
+
 ### 未覆盖
 
 `multiplayer` 的完整双向互通（服务端 ↔ 客户端）、`rpc`、导出分支、XR 与移动端、长时间稳定性（单轮最长约 50 分钟）、编辑器内运行与独立运行的行为差异。
@@ -238,7 +256,7 @@ dsh plugin --profile web add github:QiNuoTu/dsh-godot-bridge
 
 ```bash
 npm run check     # 插件契约检查
-npm test          # 回归测试（参数封装 + await_signal + 激活门禁 + 批量命令 + 路径/截图/eval 运行时 + JSON/校验/工程生成，共 163 条）
+npm test          # 回归测试（参数封装 + await_signal + 激活门禁 + 批量命令 + 路径/截图/eval 运行时 + 启动参数/退出报告/序列工具 + JSON/校验/工程生成，共 203 条）
 npm run docs:params   # 从服务端源码重新生成命令/动作索引
 
 # 需要本机 Godot 的实机回归（信号参数传递；本项目在 4.8 上验证）

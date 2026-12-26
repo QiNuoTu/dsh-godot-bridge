@@ -2,7 +2,7 @@
 
 # dsh-godot-bridge
 
-[![version](https://img.shields.io/badge/version-0.2.2-58a6ff?style=flat-square)](https://github.com/QiNuoTu/dsh-godot-bridge/releases)
+[![version](https://img.shields.io/badge/version-0.3.0-58a6ff?style=flat-square)](https://github.com/QiNuoTu/dsh-godot-bridge/releases)
 [![DSH](https://img.shields.io/badge/DSH-0.3.0%20~%200.4.0-1f6feb?style=flat-square)](https://github.com/deepseek-ai/deepseek-harness)
 [![Godot](https://img.shields.io/badge/Godot-4.8-478cbf?style=flat-square&logo=godotengine&logoColor=white)](https://godotengine.org)
 [![license](https://img.shields.io/badge/license-MIT-3fb950?style=flat-square)](LICENSE)
@@ -62,13 +62,15 @@ Restart DSH, then set the engine path once — Plugins → dsh-godot-bridge → 
 > After upgrading to 0.1.7, restart DSH and re-run `godot_run_project`: the in-game autoload protocol moved to 4, and older instances are now rejected explicitly instead of being silently adopted.
 >
 > Going from 0.1.x to 0.2.0 also needs a DSH restart: DSH itself moves from 0.2.2/0.2.3 to 0.3.0 and the plugin registers its tools a different way (see the note above). Tool names, parameters and results are unchanged, and so is skill/gating behaviour.
+>
+> Upgrading from 0.2.x to 0.3.0: restart DSH and call `godot_run_project` again — the protocol bumps to 8, stale instances are rejected explicitly and `autoload/mcp_interaction_server.gd` is rewritten. The two new tools `godot_run_sequence` / `godot_profile` are gated by the skills like every other `godot_*` tool; existing tools and commands stay compatible.
 
 ## Tools
 
 | Group | Tools |
 |---|---|
 | Engine & instance | `godot_set_engine_path` · `godot_ping` · `godot_run_project` · `godot_stop_project` · `godot_get_debug_output` |
-| Runtime interaction | `godot_command` · `godot_screenshot` · `godot_command_spec` |
+| Runtime interaction | `godot_command` · `godot_screenshot` · `godot_command_spec` · `godot_run_sequence` · `godot_profile` |
 | Headless | `godot_run_headless` · `godot_headless_op` · `godot_validate_script` |
 | Project & export | `godot_project_op` — one entry point, seven branches: `create_project` · `create_script` · `set_setting` · `manage_autoloads` · `manage_input_map` · `manage_export_presets` · `export` |
 
@@ -89,7 +91,7 @@ When the host provides the `skills` service (`@deepseek-ai/dsh-skill` plus `dsh-
 
 `godot-4-development` is split into a main file plus 24 references: the main file keeps only the must-read parts (core concepts, renderer choice) and two indexes, about 1,365 tokens on load. The 20 domains (platform/export, editor, 2D/3D graphics and physics, shaders, scripting, audio, import, input, navigation, networking, i18n, window/OS, mobile/XR, GUI, animation, files, misc) each get a file, alongside four general references (project layout, workflow, node selection, code templates) — all under `references/`, 0.5–1.5 KB each, read on demand.
 
-- The **12 `godot_*` tools** are visible only to an agent that loaded either skill. Two ways to load one: the model calls `skill` on its own from the description, or the user types `/godot-bridge` or `/godot-4-development`. After a `resume` or `fork`, the `godot_*` declarations retained in the request header restore the state — no reload needed.
+- The **14 `godot_*` tools** are visible only to an agent that loaded either skill. Two ways to load one: the model calls `skill` on its own from the description, or the user types `/godot-bridge` or `/godot-4-development`. After a `resume` or `fork`, the `godot_*` declarations retained in the request header restore the state — no reload needed.
 - The mechanism is DSH 0.3's: the definitions live in a standalone `AgentToolRegistry`, and `set(agent, names)` declares which of them one agent currently sees (0.2's `register(tool, { when })` step-time condition was removed by DSH). Gating is therefore **per agent**: a session that never loaded a skill does not see these tools and does not pay for their schemas.
 - Contract and tools are driven by one state. Without that service the plugin falls back to resident prompt sections plus always-visible tools, so behavior never regresses. `skills` is an optional dependency and is deliberately absent from the entry's `inject` array — a host without it must still load the plugin.
 - Four safety nets — no `skills` service, skill registration failure, the `skill` tool itself being invisible, and a skill that registers but fails to load — each restore the full list. Spend a few extra tokens rather than brick the plugin.
@@ -127,7 +129,7 @@ After 100 consecutive commands, object count (1528), node count (10) and orphan 
 
 ### Coverage
 
-109 callable commands in total (54 with action branches, 55 direct; the server index has 110 including the internal `get_instance_info`), verified by domain:
+119 callable commands in total (56 with action branches, 63 direct; the server index has 120 including the internal `get_instance_info`), verified by domain:
 
 **2D**: scene tree / UI / performance queries, keyboard and mouse injection, touch, property reads and writes, method calls, `eval`, scene instantiation and switching, physics frame stepping, signals, group and class search.
 
@@ -201,6 +203,22 @@ Verified: **138 tests pass** (new `batch` group plus create_project subfolder/sa
 
 Verified: **163 tests pass** (new `project-path` / `screenshot-output` / `eval-runtime` groups); live Godot 4.8.stable (Steam build) runs checked windowed screenshots creating deep missing folders and resolving `user://`, readable errors for relative and `res://` paths, `--import` actually producing `.import`, no bogus 1 for the first fps reading, and the captured `SCRIPT ERROR` runtime format.
 
+### Round five: nine enhancements from real-project feedback (0.3.0)
+
+| Problem | Fix |
+|---|---|
+| `godot_stop_project` killed the process outright, bypassing the game's own cleanup; leaked resources still exited with code 0 and looked like a project bug | New `quit` command: propagates `NOTIFICATION_WM_CLOSE_REQUEST` to the whole tree and emits `Window.close_requested`, so the game releases audio/resources and quits through its own close path. `godot_stop_project` is graceful by default (waits `grace_ms`=3000, terminates only on timeout) and returns `exit_report`: `exit_method`, `exit_code`, `runtime_seconds`, `avg_fps`, script/engine errors, warnings, `orphan_nodes`, `leaked_objects`, `leaked_resources` (named under verbose), exit-phase log excerpt, `clean_shutdown`, `hint` |
+| Continuous screenshots dragged FPS down; screenshots only came back as base64 | `screenshot` adds `format` (png/jpg), `quality` 1-100, `region` crop, `width`/`height`/`scale` resize, `return_image:false` (write the file only: no base64 / no inline image), `async` (default true: encode/save on worker threads while the game keeps rendering); captures at `RenderingServer.frame_post_draw` without waiting an extra frame |
+| No precise time control — a 0.8 s explosion is easy to miss | New `pause_game`, `step_frames` (unfreezes for exactly one frame then pauses again), `capture_sequence` (exact frame offsets or count/every saved to disk), `record_video` (frame image sequence + manifest; launch `movie_path` for a real AVI via Godot `--write-movie`), `capture_on_event` + `capture_on_event_poll` (condition expression or node signal triggers, `post_frames`, cooldown, timeout, cancel) |
+| A 206-node scene tree already cost ~10.8k characters | `get_scene_tree` adds `root_path`, `max_depth`, `type_filter` (subclass matching), `name_filter` (`*`/`?` wildcards), `summary` (structural stats only) and `changes_only` (incremental added/removed/type_changed flat diff against the previous call for the same `root_path`) |
+| No scripted test sequence / assertions | New `run_sequence` command and `godot_run_sequence` tool: `key`, `key_hold`, `key_release`, `action`, `wait_frames`, `wait_physics_frames`, `wait_ms`, `wait_seconds`, `wait_until`, `eval`+`store`, `click`, `assert`, `capture`, `capture_frames`, `check_errors` in one call; returns assertions, captures, vars, errors, perf_start/end and elapsed; the plugin scans SCRIPT ERROR/ERROR output from the call for `check_errors` |
+| Launch options could not pass `--verbose`, game args, resolution, fixed FPS or an isolated save dir | `godot_run_project` adds `verbose`, `user_args` (after `--`, readable by `OS.get_cmdline_user_args()`), `resolution`, `position`, `fixed_fps`, `max_fps`, `movie_path` and `user_data_dir` (overrides APPDATA/XDG_DATA_HOME/HOME to isolate `user://` from real player saves); all validated before spawn and echoed in `launch_options` |
+| Performance only had snapshots | New `profile` command and `godot_profile` tool (`start`/`stop`/`status`/`reset`): in-engine per-frame sampling returns avg/min/max FPS, 1% low, 0.1% low, frame time avg/median/p95/p99/max, CPU/physics time, memory/object/node/orphan trends, draw calls/primitives, video memory and the slowest frames; exports the full per-frame series as `.json` or `.csv` |
+| Custom-drawn HUDs have no clickable nodes | New `ui_regions` command and game-side API `McpInteractionServer.register_ui_region / unregister_ui_region / clear_ui_regions / get_ui_region(s)`: register `id`, `label`, `rect` (or a Control `node_path` resolved live), `state`, `enabled`, `visible`, `method`/`signal_name`; `click` mode injects a real mouse press/release at the centre (custom `_input`/`_gui_input` sees it), `invoke` calls the method or emits the signal, and the server emits `ui_region_activated` |
+| New capabilities lacked a parameter contract | Every new command is in `godot_command_spec` and the `references/parameters.md` index; protocol bumps to 8 (stale instances are rejected explicitly); `COMMANDS` now lists 119 commands |
+
+Verified: **203 tests pass** (new `launch-options`, `exit-report` and `sequence-tool` groups); `npm run check` passes; live Godot 4.8.stable runs verified graceful exit (the game's `NOTIFICATION_WM_CLOSE_REQUEST` cleanup log appears in `exit_report`), leaked object/resource names and exit-phase logs under verbose, forced termination when `grace_ms` expires, launch with `leak` user args plus `resolution`/`verbose`, `user_data_dir` isolation (`get_instance_info.user_dir` inside the isolated root), `step_frames` advancing exactly 5 frames, paused `capture_sequence`, `record_video` + manifest, `profile` JSON/CSV, `ui_regions` real mouse clicks reaching custom `_input`, `run_sequence` assertions/captures/runtime `SCRIPT ERROR` checks, `capture_on_event` conditions/arg-bearing signals/timeout/cancel, and `--write-movie` producing an AVI (note `--write-movie` needs the windowed renderer; Godot's headless dummy renderer crashes on it).
+
 ### Not covered
 
 Full bidirectional `multiplayer` (server ↔ client), `rpc`, the export branch, XR and mobile, long-run stability (longest single session about 50 minutes), and differences between editor-run and standalone runs.
@@ -239,7 +257,7 @@ Only one user-visible change: **0.2.0 requires DSH ≥ 0.3.0**. Tool names, para
 
 ```bash
 npm run check     # plugin contract
-npm test          # regression tests (parameter wrapper, await_signal, activation gate, batch, paths/screenshots/eval runtime, JSON/validation/project generation — 163 tests)
+npm test          # regression tests (parameter wrapper, await_signal, activation gate, batch, paths/screenshots/eval runtime, launch options/exit report/sequence tool, JSON/validation/project generation — 203 tests)
 npm run docs:params   # regenerate the command/action index from the server source
 
 # on-machine regression that needs a Godot binary (signal argument passing; this project verifies on 4.8)

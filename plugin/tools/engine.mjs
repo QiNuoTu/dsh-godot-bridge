@@ -17,7 +17,7 @@ import {
   serializeGodotValue,
   setSectionKey,
 } from '../lib/godot-format.mjs'
-import { engineWriter, godot, setGodot } from '../lib/state.mjs'
+import { engineWriter, godot, lastExitReport, setGodot } from '../lib/state.mjs'
 import { INSTALLED_VERSION } from '../lib/version.mjs'
 
 /**
@@ -77,7 +77,7 @@ export function createEngineTools(defineTool, rt) {
 
     defineTool({
       name: 'godot_run_project',
-      description: 'Start the project (no local debugger by default, so godot_command eval works) and wait for the in-game interaction server; installs the McpInteractionServer autoload automatically. Relative project_path values (including ".") resolve against the workspace root. debug:true is DIAGNOSTIC only: the debugger is attached, eval is refused, and a script error ends the run with a debugger_trace instead of hanging in the debugger. An already-running instance of this project is ADOPTED (external:true) rather than duplicated; a port held by another project falls back to 9091+. Returns pid, ownership (managed/external), port and game_ready. When the development round is finished, call godot_stop_project so no background Godot engine is left running (external instances: F8/quit). IMPORTANT: never launch Godot via the pwsh/bash shell tools - the file sandbox blocks its user:// writes and it dies with signal 11. For a non-interactive batch run use godot_run_headless; for stop and ownership rules see the godot-bridge skill.',
+      description: 'Start the project (no local debugger by default, so godot_command eval works) and wait for the in-game interaction server; installs the McpInteractionServer autoload automatically. Relative project_path values (including ".") resolve against the workspace root. debug:true is DIAGNOSTIC only: the debugger is attached, eval is refused, and a script error ends the run with a debugger_trace instead of hanging in the debugger. Launch options (all validated): verbose (--verbose; needed to name leaked instances/resources in the exit report), user_args (after `--`, read by OS.get_cmdline_user_args()), resolution ("WxH"), position ("X,Y"), fixed_fps, max_fps, movie_path (Godot --write-movie .avi/.png recording), user_data_dir (isolated user:// root so tests never touch real saves; relative resolves against the workspace root). An already-running instance of this project is ADOPTED (external:true) rather than duplicated; a port held by another project falls back to 9091+. Returns pid, ownership (managed/external), port, game_ready and launch_options. When the development round is finished, call godot_stop_project (graceful by default, returns an exit_report with errors/leaks/cleanup log) so no background Godot engine is left running (external instances: F8/quit). IMPORTANT: never launch Godot via the pwsh/bash shell tools - the file sandbox blocks its user:// writes and it dies with signal 11. For a non-interactive batch run use godot_run_headless; for stop and ownership rules see the godot-bridge skill.',
       properties: {
         project_path: { type: 'string', description: 'Path to the Godot project (default: current session workspace)' },
         scene: { type: 'string', description: 'Optional scene to run relative to the project, e.g. scenes/main/main_menu.tscn' },
@@ -85,6 +85,14 @@ export function createEngineTools(defineTool, rt) {
         debug: { type: 'boolean', description: 'Diagnostic mode: run with -d (local debugger). Default false. In this mode eval is disabled and script errors return debugger_trace; use godot_run_headless --script to run code.' },
         wait_ms: { type: 'number', description: 'How long to wait for the interaction server before giving up (default 20000)' },
         port: { type: 'number', description: 'Interaction-server port for the spawned instance (default 9090; auto-falls back to 9091+ when occupied by a different project)' },
+        verbose: { type: 'boolean', description: 'Pass --verbose to Godot (engine verbose log; required to list leaked instance/resource names in the exit report).' },
+        user_args: { type: 'array', items: { type: 'string' }, description: 'Game arguments passed after `--` (read by OS.get_cmdline_user_args()), e.g. ["--siege-sandbox", "--practice"].' },
+        resolution: { type: 'string', description: 'Window resolution "WxH", e.g. "1280x720" (Godot --resolution).' },
+        position: { type: 'string', description: 'Window position "X,Y", e.g. "100,50" (Godot --position).' },
+        fixed_fps: { type: 'number', description: 'Fixed frame rate (Godot --fixed-fps); also used for deterministic recordings.' },
+        max_fps: { type: 'number', description: 'Frame-rate cap (Godot --max-fps; 0 disables the cap).' },
+        movie_path: { type: 'string', description: 'Write a movie with Godot --write-movie to this file (.avi, or .png for a frame sequence); fixed_fps is forced. Windowed renderer only — never use --write-movie in headless mode (Godot 4.8 dummy renderer crashes with signal 11). Stop with godot_stop_project to finalize it.' },
+        user_data_dir: { type: 'string', description: 'Isolate user:// for this run by overriding the OS data root (APPDATA on Windows, XDG_DATA_HOME on Linux, HOME on macOS): test saves never touch the player\'s real saves. Relative values resolve against the workspace root; the directory is created.' },
       },
       timeoutMs: 60000,
       async execute(args, exec) {
@@ -96,31 +104,50 @@ export function createEngineTools(defineTool, rt) {
         if (autoload.status === 'error') {
           return { error: 'autoload setup failed: ' + autoload.reason }
         }
-        // Only a managed (plugin-started) instance is terminated here. An
+        // Only a managed (plugin-started) instance is stopped here. An
         // external/user instance is adopted by launchProject, never killed.
         if (godot && !godot.external && godot.handle) {
-          try {
-            godot.handle.terminate()
-            await godot.handle.waitForExit(exec.signal)
-          } catch (e) {}
-          setGodot(null)
+          if (typeof rt.stopManagedInstance === 'function') {
+            try { await rt.stopManagedInstance(exec, { grace_ms: 1500 }) } catch (e) {}
+          } else {
+            try {
+              godot.handle.terminate()
+              await godot.handle.waitForExit(exec.signal)
+            } catch (e) {}
+            setGodot(null)
+          }
         }
-        return await rt.launchProject(projectPath, {
+        const opts = {
           scene: args.scene,
           godot_path: args.godot_path,
           debug: args.debug,
           wait_ms: args.wait_ms,
           port: args.port,
           autoload: autoload,
-        }, exec)
+          verbose: args.verbose,
+          user_args: args.user_args,
+          resolution: args.resolution,
+          position: args.position,
+          fixed_fps: args.fixed_fps,
+          max_fps: args.max_fps,
+          movie_path: args.movie_path,
+          user_data_dir: args.user_data_dir,
+        }
+        return await rt.launchProject(projectPath, opts, exec)
       },
     }),
 
     defineTool({
       name: 'godot_stop_project',
-      description: 'Terminate the Godot process started by godot_run_project (tree-scoped kill, like MCP stop_project). Call it when a development round is finished so no background Godot engine is left running. Only terminates plugin-managed instances; for user/editor-launched (external) instances it refuses and explains how to stop safely (F8 in the editor / quit in-game) — the plugin never kills processes it did not start.',
-      properties: {},
+      description: 'Stop the Godot process started by godot_run_project. graceful:true (default) first sends the in-game quit command, which propagates NOTIFICATION_WM_CLOSE_REQUEST (and Window.close_requested) so the game can stop audio / free resources and exit on its own; the plugin waits up to grace_ms (default 3000) and ONLY terminates if it did not exit. The reply carries exit_report: exit_method (graceful/forced/crashed/exited), runtime_seconds, avg_fps, exit_code, script_errors, engine_errors, warnings, orphan_nodes, leaked_objects, leaked_resources (with verbose), exit_phase log tail, clean_shutdown and hints. graceful:false skips the close request and terminates immediately. Only terminates plugin-managed instances; for user/editor-launched (external) instances it refuses and explains how to stop safely (F8 in the editor / quit in-game) — the plugin never kills processes it did not start.',
+      properties: {
+        graceful: { type: 'boolean', description: 'Default true: ask the game to close gracefully (NOTIFICATION_WM_CLOSE_REQUEST cleanup) before terminating. false = force terminate immediately.' },
+        grace_ms: { type: 'number', description: 'Milliseconds to wait for the game to exit after the graceful close request before terminating it (default 3000, max 60000).' },
+      },
       async execute(args, exec) {
+        if (typeof rt.stopManagedInstance === 'function') {
+          return await rt.stopManagedInstance(exec, { graceful: args.graceful, grace_ms: args.grace_ms })
+        }
         if (!godot) return { stopped: false, reason: 'no Godot process was started by this plugin' }
         if (godot.external) {
           return {
@@ -145,10 +172,15 @@ export function createEngineTools(defineTool, rt) {
 
     defineTool({
       name: 'godot_get_debug_output',
-      description: 'Read stdout/stderr collected from the Godot process launched by godot_run_project. Incremental: returns only output new since the previous call.',
+      description: 'Read stdout/stderr collected from the Godot process launched by godot_run_project. Incremental: returns only output new since the previous call. If the process has already exited it returns exited:true, exit_code and exit_report; after godot_stop_project the last exit_report is still available here with running:false.',
       properties: {},
       async execute(args, exec) {
-        if (!godot) return { running: false, reason: 'no Godot process started by this plugin' }
+        if (!godot) {
+          if (lastExitReport) {
+            return { running: false, last_exit_report: lastExitReport, note: 'No Godot process is running; this is the exit report of the last stopped instance.' }
+          }
+          return { running: false, reason: 'no Godot process started by this plugin' }
+        }
         if (godot.external || !godot.handle) {
           return {
             running: true,
@@ -169,6 +201,30 @@ export function createEngineTools(defineTool, rt) {
           const r = collected.stderr.readFrom(godot.errOffset)
           err = r.text
           godot.errOffset = r.nextOffset
+        }
+        const exited = typeof rt.isHandleExited === 'function' ? rt.isHandleExited(godot.handle) : false
+        if (exited) {
+          const exitCode = typeof rt.exitCodeOfHandle === 'function' ? rt.exitCodeOfHandle(godot.handle) : null
+          const crashed = typeof exitCode === 'number' && exitCode !== 0
+          const report = typeof rt.exitReportFor === 'function'
+            ? rt.exitReportFor(godot, {
+                exitMethod: crashed ? 'crashed' : 'exited',
+                exitDetail: crashed
+                  ? 'The Godot process exited with code ' + exitCode + ' before godot_get_debug_output was called.'
+                  : 'The Godot process had already exited before godot_get_debug_output was called.',
+                endedAt: Date.now(),
+              })
+            : null
+          return {
+            running: false,
+            exited: true,
+            pid: godot.handle.pid,
+            exit_code: exitCode ?? null,
+            stdout: out,
+            stderr: err,
+            ...(report ? { exit_report: report } : {}),
+            ...(rt.diagnoseCrash(out, err) || {}),
+          }
         }
         return { running: true, pid: godot.handle.pid, stdout: out, stderr: err, ...(rt.diagnoseCrash(out, err) || {}) }
       },

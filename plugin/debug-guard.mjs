@@ -7,13 +7,145 @@
  * the user:// log-size warning.
  */
 
+/**
+ * Normalize godot_run_project launch options and reject malformed values
+ * before a process is spawned. Kept pure for unit tests.
+ *
+ * Supported: verbose, user_args (array or shell-ish string, passed after `--`),
+ * resolution (WxH), position (X,Y), fixed_fps, max_fps, movie_path
+ * (--write-movie), user_data_dir (isolated user:// root via environment).
+ *
+ * @param {object} input raw launch options
+ * @returns {{ok: true, options: object} | {ok: false, error: string}}
+ */
+export function normalizeLaunchOptions(input) {
+  const raw = input === undefined || input === null ? {} : input
+  const out = { verbose: raw.verbose === true }
+  if (raw.verbose !== undefined && raw.verbose !== null && typeof raw.verbose !== 'boolean') {
+    return { ok: false, error: 'verbose must be true or false' }
+  }
+  if (raw.user_args !== undefined && raw.user_args !== null) {
+    if (typeof raw.user_args === 'string') {
+      out.user_args = splitUserArgs(raw.user_args)
+    } else if (Array.isArray(raw.user_args)) {
+      if (!raw.user_args.every((item) => typeof item === 'string' || typeof item === 'number' || typeof item === 'boolean')) {
+        return { ok: false, error: 'user_args must be an array of strings' }
+      }
+      out.user_args = raw.user_args.map((item) => String(item))
+    } else {
+      return { ok: false, error: 'user_args must be an array of strings or a space-separated string' }
+    }
+  } else {
+    out.user_args = []
+  }
+  if (raw.resolution !== undefined && raw.resolution !== null && String(raw.resolution).trim() !== '') {
+    let width = 0
+    let height = 0
+    if (typeof raw.resolution === 'string') {
+      const m = raw.resolution.trim().match(/^(\d+)\s*[xX×]\s*(\d+)$/)
+      if (!m) return { ok: false, error: 'resolution must look like "1280x720" or {width, height}' }
+      width = Number(m[1])
+      height = Number(m[2])
+    } else if (typeof raw.resolution === 'object' && !Array.isArray(raw.resolution)) {
+      width = Number(raw.resolution.width)
+      height = Number(raw.resolution.height)
+    } else {
+      return { ok: false, error: 'resolution must look like "1280x720" or {width, height}' }
+    }
+    if (!Number.isInteger(width) || !Number.isInteger(height) || width < 1 || height < 1 || width > 32768 || height > 32768) {
+      return { ok: false, error: 'resolution width and height must be positive integers (1..32768)' }
+    }
+    out.resolution = width + 'x' + height
+  }
+  if (raw.position !== undefined && raw.position !== null && String(raw.position).trim() !== '') {
+    let px = null
+    let py = null
+    if (typeof raw.position === 'string') {
+      const m = raw.position.trim().match(/^(-?\d+)\s*,\s*(-?\d+)$/)
+      if (!m) return { ok: false, error: 'position must look like "100,50" or {x, y}' }
+      px = Number(m[1])
+      py = Number(m[2])
+    } else if (typeof raw.position === 'object' && !Array.isArray(raw.position)) {
+      px = Number(raw.position.x)
+      py = Number(raw.position.y)
+    } else {
+      return { ok: false, error: 'position must look like "100,50" or {x, y}' }
+    }
+    if (!Number.isInteger(px) || !Number.isInteger(py)) {
+      return { ok: false, error: 'position x and y must be integers' }
+    }
+    out.position = px + ',' + py
+  }
+  if (raw.fixed_fps !== undefined && raw.fixed_fps !== null && String(raw.fixed_fps).trim() !== '') {
+    const fps = Number(raw.fixed_fps)
+    if (!Number.isFinite(fps) || fps < 1 || fps > 100000) {
+      return { ok: false, error: 'fixed_fps must be a positive number (1..100000)' }
+    }
+    out.fixed_fps = Math.round(fps)
+  }
+  if (raw.max_fps !== undefined && raw.max_fps !== null && String(raw.max_fps).trim() !== '') {
+    const maxFps = Number(raw.max_fps)
+    if (!Number.isFinite(maxFps) || maxFps < 0 || maxFps > 100000) {
+      return { ok: false, error: 'max_fps must be a number >= 0 (0 disables the cap)' }
+    }
+    out.max_fps = Math.round(maxFps)
+  }
+  if (raw.movie_path !== undefined && raw.movie_path !== null && String(raw.movie_path).trim() !== '') {
+    if (typeof raw.movie_path !== 'string') return { ok: false, error: 'movie_path must be a file path string (usually .avi or .png)' }
+    out.movie_path = raw.movie_path.trim()
+  }
+  if (raw.user_data_dir !== undefined && raw.user_data_dir !== null && String(raw.user_data_dir).trim() !== '') {
+    if (typeof raw.user_data_dir !== 'string') return { ok: false, error: 'user_data_dir must be a directory path string' }
+    out.user_data_dir = raw.user_data_dir.trim()
+  }
+  return { ok: true, options: out }
+}
+
+/** Split a user_args string on whitespace while honoring single/double quotes. */
+export function splitUserArgs(text) {
+  const out = []
+  const re = /"([^"]*)"|'([^']*)'|(\S+)/g
+  let m
+  while ((m = re.exec(String(text || ''))) !== null) {
+    const value = m[1] !== undefined ? m[1] : (m[2] !== undefined ? m[2] : m[3])
+    if (value !== '') out.push(value)
+  }
+  return out
+}
+
+/**
+ * Environment overrides that move Godot's user:// data root for one spawned
+ * process (protects real player saves). Godot on Windows reads APPDATA, on
+ * Linux XDG_DATA_HOME, and macOS resolves Application Support from HOME.
+ */
+export function userDataEnv(dir, platform) {
+  if (dir === undefined || dir === null || String(dir).trim() === '') return {}
+  const value = String(dir).trim().replace(/\\/g, '/')
+  const plat = platform === undefined ? process.platform : platform
+  if (plat === 'win32') return { APPDATA: value }
+  if (plat === 'darwin') return { HOME: value }
+  return { XDG_DATA_HOME: value }
+}
+
 /** Build the godot_run_project argv. -d is opt-in (diagnostic mode) only. */
 export function buildLaunchArgv(godotPath, projectPath, opts) {
   const options = opts === undefined || opts === null ? {} : opts
+  const norm = normalizeLaunchOptions(options)
+  const launch = norm.ok ? norm.options : { verbose: false, user_args: [] }
   const argv = [String(godotPath)]
   if (options.debug === true) argv.push('-d')
   argv.push('--path', String(projectPath))
+  if (launch.verbose) argv.push('--verbose')
+  if (launch.resolution) argv.push('--resolution', launch.resolution)
+  if (launch.position) argv.push('--position', launch.position)
+  if (launch.fixed_fps !== undefined) argv.push('--fixed-fps', String(launch.fixed_fps))
+  if (launch.max_fps !== undefined) argv.push('--max-fps', String(launch.max_fps))
+  if (launch.movie_path) argv.push('--write-movie', launch.movie_path)
   if (options.scene) argv.push(String(options.scene))
+  if (launch.user_args.length > 0) {
+    // Godot stops parsing engine options at `--`; OS.get_cmdline_user_args() reads the rest.
+    argv.push('--', ...launch.user_args)
+  }
   return argv
 }
 

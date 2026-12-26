@@ -34,6 +34,17 @@ whenToUse: 调用 godot_command 前后；遇到命令无响应、参数被忽略
 - 截图 `godot_screenshot` 会自动创建不存在的父目录（绝对路径 / `user://`）、把 Godot 错误翻译成 `ERR_FILE_*` + `hint`，并在宿主有附件服务时把 PNG 作为 image block 直接回传（同时保留 JSON 的 `path`）；`godot_headless_op(operation: "import_resources")` 用于新资源缺 `.import` 时的导入。
 - 一轮开发完成后调用 `godot_stop_project` 关闭插件启动的后台引擎（外部接入的实例用编辑器 F8 或游戏内退出）。`godot_ping` 的 `fps` 在启动瞬间会标 `fps_provisional: true` 并改用 `1/frame_time`，别把首读的 1 当真实帧率。
 
+## 0.3.0 新增命令（参数细节查 `references/parameters.md` 或 `godot_command_spec`）
+
+- **逐帧控制**：`pause_game` 冻结/恢复；`step_frames` 精确推进；`capture_sequence` 在指定帧偏移（`frames` 或 `count`+`every`）落盘；`record_video` 录逐帧图片序列 + manifest；`capture_on_event`（条件表达式或节点信号触发，`post_frames` / `max_captures` / `cooldown_frames` / 超时）返回 `token`，用 `capture_on_event_poll` 轮询或 `cancel:true` 取消。暂停态下这些捕获会自动逐帧步进。
+- **自动化测试**：`run_sequence` 的 `steps` 支持 `key` / `key_hold` / `key_release` / `action` / `wait_frames` / `wait_physics_frames` / `wait_ms` / `wait_seconds` / `wait_until` / `eval`+`store` / `click` / `assert` / `capture` / `capture_frames` / `check_errors`；断言在 `current_scene` 上求值（自动加载用 `get_node("/root/X").prop` 或 `base_path`）。插件工具 `godot_run_sequence` 还会抓取本次命令新增的 SCRIPT ERROR/ERROR 执行 `check_errors`，默认附带最后一张截图。
+- **截图**：`screenshot` 新增 `format`（png/jpg）/`quality`/`region`/`width`/`height`/`scale`/`return_image:false`（只落盘不回图）/`async`（默认 true，worker 线程编码）。
+- **场景树**：`get_scene_tree` 支持 `root_path` / `max_depth` / `type_filter`（`is_class`，含子类）/ `name_filter`（子串或 `*`/`?`）/ `summary` / `changes_only`（与上次同 `root_path` 的增量 diff）。
+- **性能**：`profile` 的 action 为 `start` / `stop` / `status` / `reset`；`stop` 可给 `save_path` 导出 `.json` 或 `.csv`（全量逐帧序列），`include_series:true` 把序列一并回传。
+- **UI 语义区域**：`ui_regions`（register / update / unregister / clear / list / get / click）。`click` 默认在区域中心注入真实鼠标点击，`mode:"invoke"` 调用 `method` 或发 `signal_name`；游戏侧也可直接调用 `get_node("/root/McpInteractionServer").register_ui_region({...})` 动态更新。
+- **退出**：`quit`（`graceful:true` 传播 `NOTIFICATION_WM_CLOSE_REQUEST` 并发出 `Window.close_requested`）；`godot_stop_project` 默认优雅退出并返回 `exit_report`（泄漏/错误/退出阶段日志）。
+- **响应顶层 `id` 保留给协议请求回显**：命令自己的标识放在 `region_id` / `token` 等字段，避免与协议 id 冲突。
+
 ## 三条硬规则
 
 **① 不要给未知键。** 服务端只读它认识的名字。多传的键被静默忽略，少传的键走默认值。

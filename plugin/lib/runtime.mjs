@@ -27,10 +27,13 @@ import {
   detectDebuggerTrap,
   launchEnv,
   logSizeWarning,
+  normalizeLaunchOptions,
   parseDebuggerTrace,
+  userDataEnv,
 } from '../debug-guard.mjs'
 import { BRIDGE, PORT, PROMPT_SECTIONS } from './constants.mjs'
 import { createBridge } from './bridge.mjs'
+import { buildExitReport } from './exit-report.mjs'
 import { getSection, setSectionKey } from './godot-format.mjs'
 import { newToken, normalizeAbs } from './json.mjs'
 import { resolveProjectPath as resolveProjectPathValue } from './project-path.mjs'
@@ -39,6 +42,7 @@ import {
   godot,
   setEngineWriter,
   setGodot,
+  setLastExitReport,
 } from './state.mjs'
 
 /**
@@ -278,9 +282,29 @@ export function createRuntime(ctx, config, opts) {
 
   // 在具体端口上启动一个 Godot 进程（受管、归我们所有）。
   async function spawnOwnInstance(gp, projectPath, port, opts, exec, extra) {
+    const norm = normalizeLaunchOptions(opts)
+    if (!norm.ok) return { error: norm.error }
+    const launch = norm.options
     const token = newToken()
     const debugMode = opts.debug === true
-    const argv = buildLaunchArgv(gp, projectPath, { debug: debugMode, scene: opts.scene })
+    const argv = buildLaunchArgv(gp, projectPath, Object.assign({}, opts, launch))
+    let userDataDir = launch.user_data_dir || ''
+    if (userDataDir) {
+      if (typeof resolveProjectPath === 'function') {
+        const resolved = await resolveProjectPath(userDataDir, exec)
+        if (resolved) userDataDir = resolved
+      }
+      await ensureDir(userDataDir)
+    }
+    const applied = {}
+    if (launch.verbose) applied.verbose = true
+    if (launch.user_args.length > 0) applied.user_args = launch.user_args
+    if (launch.resolution) applied.resolution = launch.resolution
+    if (launch.position) applied.position = launch.position
+    if (launch.fixed_fps !== undefined) applied.fixed_fps = launch.fixed_fps
+    if (launch.max_fps !== undefined) applied.max_fps = launch.max_fps
+    if (launch.movie_path) applied.movie_path = launch.movie_path
+    if (userDataDir) applied.user_data_dir = userDataDir
     let handle
     try {
       handle = subprocess.spawn({
@@ -290,6 +314,7 @@ export function createRuntime(ctx, config, opts) {
           GODOT_BRIDGE_PORT: String(port),
           GODOT_BRIDGE_TOKEN: token,
           ...launchEnv(opts.debug === true),
+          ...userDataEnv(userDataDir),
         },
         stdio: {
           // 诊断模式保留 stdin 管道，让看门狗能写 "quit"；默认实例没有
@@ -304,6 +329,7 @@ export function createRuntime(ctx, config, opts) {
     } catch (e) {
       return { error: 'failed to spawn Godot: ' + (e && e.message) }
     }
+    setLastExitReport(null)
     setGodot({
       handle: handle,
       outOffset: 0,
@@ -314,6 +340,8 @@ export function createRuntime(ctx, config, opts) {
       token: token,
       external: false,
       externalPid: null,
+      startedAt: Date.now(),
+      launchOptions: applied,
     })
     const ready = await waitForGame(exec.signal, opts.wait_ms || 20000, port)
     let debuggerWatch = null
@@ -366,6 +394,7 @@ export function createRuntime(ctx, config, opts) {
       external: false,
       port: port,
       debug: debugMode,
+      ...(Object.keys(applied).length > 0 ? { launch_options: applied } : {}),
       ...(scriptErrorHint ? { hint: scriptErrorHint } : {}),
       ...(debugNote ? debugNote : {}),
       ...(logWarning ? { log_warning: logWarning } : {}),
@@ -390,7 +419,7 @@ export function createRuntime(ctx, config, opts) {
   // 会显示"接管成功"而实际一条新行为都不生效。宁可明确报错，也不要无声降级。
   // 服务端在 get_instance_info 里上报 `protocol`；加新命令或改返回契约时两边
   // 一起 +1。
-  const PROTOCOL = 7
+  const PROTOCOL = 8
   function requireCurrentProtocol(inst) {
     const proto = Number(inst && inst.protocol)
     if (Number.isFinite(proto) && proto >= PROTOCOL) return null
@@ -1131,6 +1160,197 @@ export function createRuntime(ctx, config, opts) {
     }
   }
 
+  // ── 退出诊断 ─────────────────────────────────────────────────────────────
+  function readStreamFull(handle, streamName) {
+    try {
+      const collected = handle && handle.collected
+      if (collected && collected[streamName]) {
+        return collected[streamName].readFrom(0).text || ''
+      }
+    } catch (e) {}
+    return ''
+  }
+
+  function readProcessOutput(handle) {
+    const out = readStreamFull(handle, 'stdout')
+    const err = readStreamFull(handle, 'stderr')
+    if (out && err) return out + '\n' + err
+    return out + err
+  }
+
+  function terminateHandle(handle) {
+    try {
+      if (handle && typeof handle.terminate === 'function') handle.terminate()
+    } catch (e) {}
+  }
+
+  function killHandle(handle) {
+    try {
+      if (handle && typeof handle.kill === 'function') handle.kill()
+    } catch (e) {}
+  }
+
+  async function waitForHandleExit(handle, ms, signal) {
+    if (handleExited(handle)) return true
+    const wait = Promise.resolve()
+      .then(function () { return handle.waitForExit(signal) })
+      .then(function () { return true })
+      .catch(function () { return handleExited(handle) })
+    const timeoutMs = Number.isFinite(Number(ms)) && Number(ms) > 0 ? Number(ms) : 0
+    const won = await Promise.race([wait, ctx.timeout(timeoutMs).then(function () { return false })])
+    return won === true || handleExited(handle)
+  }
+
+  /**
+   * 为某个受管实例状态组装退出报告（不修改状态）。供 stopManagedInstance
+   * 与 godot_get_debug_output 在进程已意外退出时复用。
+   */
+  function exitReportFor(state, opts) {
+    const o = opts || {}
+    const handle = state && state.handle ? state.handle : null
+    const startedAt = state && Number.isFinite(state.startedAt) ? state.startedAt : null
+    const endedAt = Number.isFinite(o.endedAt) ? o.endedAt : Date.now()
+    let exitCode = Number.isFinite(o.exitCode) ? o.exitCode : null
+    if (exitCode === null && handle) exitCode = exitCodeOf(handle)
+    const output = handle ? readProcessOutput(handle) : (typeof o.output === 'string' ? o.output : '')
+    return buildExitReport({
+      output: output,
+      exitPhaseOutput: o.exitPhaseOutput || '',
+      snapshot: o.snapshot || null,
+      exitCode: exitCode,
+      exitMethod: o.exitMethod || 'exited',
+      exitDetail: o.exitDetail || '',
+      startedAt: startedAt,
+      endedAt: endedAt,
+      pid: handle && Number.isFinite(handle.pid) ? handle.pid : (state ? state.externalPid : null),
+      projectPath: state ? state.projectPath : null,
+    })
+  }
+
+  /**
+   * 停止插件启动的受管 Godot 实例：
+   *   1. 先发 quit（graceful:true），让游戏通过 NOTIFICATION_WM_CLOSE_REQUEST 清理
+   *      音频/资源后自行退出；
+   *   2. 在 grace_ms 内没退出就 terminate（必要时 kill）并标记 forced；
+   *   3. 无论哪条路径，都解析整个运行期 + 退出阶段的输出，返回 exit_report
+   *      （错误/警告计数、泄漏对象/资源、退出阶段日志、平均帧率等）。
+   */
+  async function stopManagedInstance(exec, options) {
+    const state = godot
+    if (!state) return { stopped: false, reason: 'no Godot process was started by this plugin' }
+    if (state.external) {
+      return {
+        stopped: false,
+        external: true,
+        pid: state.externalPid,
+        reason: 'This instance was launched by you (in the editor) or by another session — the plugin did NOT start it and will NOT terminate it; killing it could take down your Godot editor. To stop the running project, press F8 in the Godot editor, or quit the game in-game. If you want a plugin-managed instance instead, use godot_run_project with a different port.',
+      }
+    }
+    const handle = state.handle
+    const pid = handle && Number.isFinite(handle.pid) ? handle.pid : state.externalPid
+    const projectPath = state.projectPath
+    const opts = options || {}
+    const wantGraceful = opts.graceful !== false
+    const graceMs = Number.isFinite(Number(opts.grace_ms)) && Number(opts.grace_ms) >= 0
+      ? Math.min(Math.round(Number(opts.grace_ms)), 60000)
+      : 3000
+    if (!handle) {
+      setGodot(null)
+      return { stopped: true, pid: pid, project_path: projectPath }
+    }
+    const signal = exec && exec.signal
+    if (handleExited(handle)) {
+      const exitCode = exitCodeOf(handle)
+      const crashed = typeof exitCode === 'number' && exitCode !== 0
+      const report = exitReportFor(state, {
+        exitMethod: crashed ? 'crashed' : 'exited',
+        exitDetail: crashed
+          ? 'The Godot process had already exited with code ' + exitCode + ' before godot_stop_project was called.'
+          : 'The Godot process had already exited before godot_stop_project was called.',
+        endedAt: Date.now(),
+      })
+      setLastExitReport(report)
+      setGodot(null)
+      return { stopped: true, already_exited: true, pid: pid, project_path: projectPath, exit_code: exitCode ?? null, exit_report: report }
+    }
+    const preOutLen = readStreamFull(handle, 'stdout').length
+    const preErrLen = readStreamFull(handle, 'stderr').length
+    let snapshot = null
+    let quitAck = null
+    let quitError = null
+    if (wantGraceful) {
+      try {
+        const resp = await runGameCommand('quit', { graceful: true, delay_frames: 1, fallback_frames: 0 }, 3000, signal)
+        if (resp && typeof resp === 'object' && !resp.error && resp.success !== false) {
+          quitAck = resp
+          snapshot = resp.snapshot && typeof resp.snapshot === 'object' ? resp.snapshot : null
+        } else {
+          quitError = resp && typeof resp === 'object' && resp.error ? String(resp.error) : 'quit command was not acknowledged'
+        }
+      } catch (e) {
+        quitError = String((e && e.message) || e)
+      }
+    }
+    let exited = false
+    let forced = false
+    if (wantGraceful) {
+      exited = await waitForHandleExit(handle, Math.max(graceMs, 50), signal)
+    }
+    if (!exited) {
+      terminateHandle(handle)
+      forced = true
+      exited = await waitForHandleExit(handle, 2000, signal)
+      if (!exited) {
+        killHandle(handle)
+        exited = await waitForHandleExit(handle, 1000, signal)
+      }
+    }
+    const endedAt = Date.now()
+    const exitCode = exitCodeOf(handle)
+    const fullOut = readStreamFull(handle, 'stdout')
+    const fullErr = readStreamFull(handle, 'stderr')
+    const exitOut = fullOut.length > preOutLen ? fullOut.slice(preOutLen) : ''
+    const exitErr = fullErr.length > preErrLen ? fullErr.slice(preErrLen) : ''
+    const exitPhaseOutput = (exitOut && exitErr) ? (exitOut + '\n' + exitErr) : (exitOut + exitErr)
+    let exitMethod
+    let exitDetail
+    if (!wantGraceful) {
+      exitMethod = 'forced'
+      exitDetail = 'graceful:false — the plugin terminated the process without asking the game to close (no cleanup / NOTIFICATION_WM_CLOSE_REQUEST).'
+    } else if (forced) {
+      exitMethod = 'forced'
+      exitDetail = 'The game did not exit within grace_ms=' + graceMs + ' after the graceful close request; the plugin terminated the process.'
+    } else if (typeof exitCode === 'number' && exitCode !== 0) {
+      exitMethod = 'crashed'
+      exitDetail = 'The game exited after the close request with a non-zero exit code ' + exitCode + '.'
+    } else {
+      exitMethod = 'graceful'
+      exitDetail = 'The game exited after a graceful close request (NOTIFICATION_WM_CLOSE_REQUEST), so its cleanup handlers ran.'
+      if (!quitAck) exitDetail += ' The quit command was not acknowledged, so it may have exited on its own.'
+    }
+    const report = exitReportFor(state, {
+      exitMethod: exitMethod,
+      exitDetail: exitDetail,
+      snapshot: snapshot,
+      endedAt: endedAt,
+      exitPhaseOutput: exitPhaseOutput,
+      exitCode: exitCode,
+    })
+    if (wantGraceful && forced && quitError) report.quit_command_error = quitError
+    setLastExitReport(report)
+    setGodot(null)
+    const result = {
+      stopped: true,
+      pid: pid,
+      project_path: projectPath,
+      exit_code: exitCode ?? null,
+      graceful_requested: wantGraceful,
+      exit_report: report,
+    }
+    if (!exited) result.warning = 'The Godot process did not report exit after terminate/kill; it may still be shutting down.'
+    return result
+  }
+
   return {
     // 进程与实例
     launchProject,
@@ -1138,6 +1358,11 @@ export function createRuntime(ctx, config, opts) {
     waitForGame,
     debuggerTrapResult,
     ensureGameService,
+    stopManagedInstance,
+    exitReportFor,
+    isHandleExited: handleExited,
+    exitCodeOfHandle: exitCodeOf,
+    readProcessOutput,
     // 通信
     runGameCommand,
     peekDebugOutput,
