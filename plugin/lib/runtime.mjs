@@ -38,7 +38,6 @@ import {
 import { BRIDGE, PORT, PROMPT_SECTIONS } from './constants.mjs'
 import { createBridge } from './bridge.mjs'
 import { buildExitReport } from './exit-report.mjs'
-import { getSection, setSectionKey } from './godot-format.mjs'
 import { newToken, normalizeAbs } from './json.mjs'
 import { resolveProjectPath as resolveProjectPathValue } from './project-path.mjs'
 import {
@@ -1045,7 +1044,7 @@ export function createRuntime(ctx, config, opts) {
     const target = await fs.resolve(filename, { cwd: projectPath })
     // fs 服务默认套用**部署**策略，除非显式传入。被编辑的**项目**（而非
     // 会话工作区）才是正确的写入范围：godot_run_project 会合法地改
-    // <project>/autoload/mcp_interaction_server.gd 与 project.godot，而这些
+    // 项目工程文件时（保留给 headless/project 工具的项目文件写入），这些
     // 常在会话工作区之外（通常是同一父目录下的兄弟目录）。把策略根扎在
     // 项目上，既让这些写入合法，又把它们限制在该项目树内。
     const policy = projectPath
@@ -1055,53 +1054,7 @@ export function createRuntime(ctx, config, opts) {
     return true
   }
 
-  // 确保 McpInteractionServer autoload 存在**且**是当前随包版本。
-  // mcp_interaction_server.gd 属于插件基础设施，用户不应手改，因此磁盘副本
-  // 与随包副本一旦不同就无条件覆盖（本插件依赖的端口/令牌/身份特性只存在于
-  // 随包版本；陈旧副本正是"跑在 9092"悄悄变成"绑 9090"的原因，因为它早于
-  // GODOT_BRIDGE_PORT/get_instance_info）。写入范围与其他项目文件写入一致。
-  // 返回：fixed（原本缺失，已安装并注册）、upgraded（存在但陈旧，已覆盖）、
-  //       ok（已是当前版本）。
-  async function ensureInteractionAutoload(projectPath) {
-    try {
-      const content = await readProjectFile(projectPath, 'project.godot')
-      if (content === null) return { status: 'error', reason: 'project.godot not found at ' + projectPath }
-      const source = join(assetDir, 'mcp_interaction_server.gd')
-      let text = null
-      try {
-        text = readFileSync(source, 'utf8')
-      } catch (e) {}
-      if (text === null) {
-        return { status: 'error', reason: 'vendored mcp_interaction_server.gd unreadable at ' + source }
-      }
-      await ensureDir(projectPath + '/autoload')
-      const existing = await readProjectFile(projectPath, 'autoload/mcp_interaction_server.gd')
-      let outcome = 'ok'
-      if (existing === null) {
-        outcome = 'fixed'
-      } else if (existing !== text) {
-        outcome = 'upgraded'
-      }
-      if (existing === null || existing !== text) {
-        await writeProjectFile(projectPath, 'autoload/mcp_interaction_server.gd', text)
-      }
-      // 无论文件状态如何，都要保证 autoload 已注册。
-      const block = getSection(content, 'autoload')
-      if (!(block && /(^|\n)\s*McpInteractionServer\s*=/.test(block))) {
-        const next = setSectionKey(content, 'autoload', 'McpInteractionServer', '"*res://autoload/mcp_interaction_server.gd"')
-        await writeProjectFile(projectPath, 'project.godot', next)
-      }
-      return {
-        status: outcome,
-        present: true,
-        registered: true,
-        path: 'res://autoload/mcp_interaction_server.gd',
-        ...(outcome === 'upgraded' ? { note: 'mcp_interaction_server.gd was stale and has been overwritten with the current vendored version (plugin-managed file).' } : {}),
-      }
-    } catch (e) {
-      return { status: 'error', reason: String((e && e.message) || e) }
-    }
-  }
+  // 非侵入外部启动器（launch.gd）已取代 autoload 复制安装：不再改写用户 project.godot 或 autoload/。
 
   // ── 8. 引擎路径解析与工作区 ──────────────────────────────────────────────
   // Godot exe 解析优先级：显式工具参数 > 已配置 godotPath > PATH。
@@ -1687,7 +1640,6 @@ export function createRuntime(ctx, config, opts) {
     ensureDir,
     readProjectFile,
     writeProjectFile,
-    ensureInteractionAutoload,
     // 环境
     resolveGodotPath,
     getEngineVersion,

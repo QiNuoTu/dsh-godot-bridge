@@ -12,8 +12,9 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { COMMANDS } from '../../plugin/lib/constants.mjs'
+import { readServerSource, extractFunction } from '../lib/server-source.mjs'
 
-const GD = readFileSync(new URL('../../plugin/mcp_interaction_server.gd', import.meta.url), 'utf8')
+const GD = readServerSource().text
 const RUNTIME = readFileSync(new URL('../../plugin/lib/runtime.mjs', import.meta.url), 'utf8')
 
 function protocolOf(source, pattern) {
@@ -31,7 +32,7 @@ test('插件要求的协议版本与 autoload 上报的一致', () => {
 
 test('get_property 对不存在的属性报错，而不是返回 success/null', () => {
   assert.match(GD, /func _visible_property_names\(/, '需要有属性名清单用于报错时给出候选')
-  const body = GD.slice(GD.indexOf('func _cmd_get_property'), GD.indexOf('func _cmd_set_property'))
+  const body = extractFunction(GD, '_cmd_get_property')
   assert.match(body, /if not names\.has\(property\)/, '读取前必须检查属性是否存在')
   assert.match(body, /"error": "Property not found/, '缺失时返回 error')
   assert.match(body, /available_properties/, '附上可用的属性名')
@@ -42,7 +43,7 @@ test('get_property 对不存在的属性报错，而不是返回 success/null', 
 test('set_property 写入前做类型校验并报期望/实际类型', () => {
   assert.match(GD, /func _type_accepts\(/, '需要类型兼容判断')
   assert.match(GD, /func _type_name_of\(/, '报错要能说出类型名')
-  const body = GD.slice(GD.indexOf('func _cmd_set_property'), GD.indexOf('func _cmd_call_method'))
+  const body = extractFunction(GD, '_cmd_set_property')
   assert.match(body, /if not names\.has\(property\)/, '写入前必须检查属性是否存在')
   assert.match(body, /Type mismatch for %s\.%s/, '类型不匹配要明确报错')
   assert.match(body, /"expected":/, '"expected" 与 "actual" 都要回传')
@@ -93,8 +94,7 @@ test('每个命令：源码里出现的 action 字面量都已在索引中声明
     const declared = Object.keys(entry.actions)
     const start = GD.indexOf('func _cmd_' + name + '(')
     if (start < 0) continue
-    const next = GD.indexOf('\nfunc ', start + 5)
-    const body = GD.slice(start, next < 0 ? GD.length : next)
+    const body = extractFunction(GD, '_cmd_' + name)
     const literals = [...body.matchAll(/action\s*==\s*"([a-z_0-9]+)"/g)].map((m) => m[1])
     for (const literal of new Set(literals)) {
       if (!declared.includes(literal)) problems.push(name + ': 源码有 "' + literal + '"，索引只有 ' + JSON.stringify(declared))
@@ -113,25 +113,25 @@ test('服务端用生成的 PARAM_SETS 检查未知参数键', () => {
 })
 
 test('I/O 类命令不再把失败折叠成 success', () => {
-  const nav = GD.slice(GD.indexOf('func _cmd_navigation_3d'), GD.indexOf('func _cmd_physics_3d'))
+  const nav = extractFunction(GD, '_cmd_navigation_3d')
   assert.match(nav, /polygon_count/, 'bake 回执要报多边形数')
   assert.match(nav, /"success": polygons > 0/, '空网格必须是 success:false')
   assert.match(nav, /_mark_nav_bake_done/, '要等烘焙真正结束，而不是固定等两帧')
   assert.match(nav, /_nav_bake_done/, 'bake_finished 的落点必须是成员变量——lambda 按值捕获改不到局部变量')
 
-  const http = GD.slice(GD.indexOf('func _cmd_http_request'), GD.indexOf('func _cmd_websocket'))
+  const http = extractFunction(GD, '_cmd_http_request')
   assert.match(http, /status_code > 0/, '只有拿到响应才算 success')
   assert.match(http, /No HTTP response/, 'status_code 0 要给出原因')
   assert.match(http, /_http_result_name/, '要把 Result 枚举翻译成可读原因')
 
-  const ws = GD.slice(GD.indexOf('func _cmd_websocket'), GD.indexOf('func _cmd_multiplayer'))
+  const ws = extractFunction(GD, '_cmd_websocket')
   assert.match(ws, /WebSocketPeer\.STATE_OPEN/, 'connect 必须等到 OPEN 才报成功')
   assert.match(ws, /"connected": false/, '失败要明确 connected:false')
   assert.match(GD, /"websocket":\s*\n\s*await _cmd_websocket\(params\)/, 'dispatch 必须 await，否则等不到握手结果')
 })
 
 test('eval 编译失败要回传源码与起始行，而不是只给一个错误码', () => {
-  const body = GD.slice(GD.indexOf('func _cmd_eval'), GD.indexOf('func _indent_code'))
+  const body = extractFunction(GD, '_cmd_eval')
   assert.match(body, /"source_code": script_source/, '要把包装后的源码回传，调用方才能自己数行')
   assert.match(body, /user_code_start_line/, '要说明用户代码从第几行开始')
   // hint 必须中性：拼上 "Godot said: <原话>" 之后不能再说一句「拿不到消息」自我否定。
@@ -145,7 +145,7 @@ test('eval 编译失败要回传源码与起始行，而不是只给一个错误
 })
 
 test('key_press 的 key 模式在回执里自己说明是一帧敲击', () => {
-  const body = GD.slice(GD.indexOf('func _cmd_key_press'), GD.indexOf('func _cmd_mouse_move'))
+  const body = extractFunction(GD, '_cmd_key_press')
   assert.match(body, /one-frame tap/, 'key 会自动松开，回执必须讲清楚')
   assert.match(body, /Input\.action_press/, '要指向按住键的正确做法')
   assert.match(body, /auto-release|released automatically/)
@@ -178,9 +178,9 @@ test('batch：dispatch 抽取成函数，子命令回执收进数组统一回包
   assert.match(GD, /_batch_results/, '子命令回执暂存数组')
   assert.match(GD, /nested batch is not allowed/, '嵌套 batch 要明确拒绝')
   assert.match(GD, /"result[s]?": results|"results": results/, 'batch 回执带 results')
-  assert.match(GD, /protocol":\s*8/, '改契约后协议升到 8')
+  assert.match(GD, /protocol":\s*9/, '改契约后协议升到 9')
   const runtime = readFileSync(new URL('../../plugin/lib/runtime.mjs', import.meta.url), 'utf8')
-  assert.match(runtime, /const PROTOCOL = 8/)
+  assert.match(runtime, /const PROTOCOL = 9/)
 
   const spec = JSON.parse(readFileSync(new URL('../../plugin/command-spec.json', import.meta.url), 'utf8'))
   assert.deepEqual(spec.commands.batch.keys, ['commands'], '索引里 batch 只读 commands')
@@ -196,7 +196,7 @@ test('未知参数键的回执附 accepted_keys（实际可用键名列表）', 
 })
 
 test('click 支持 node_path / world_position，避免硬猜 3D 屏幕坐标', () => {
-  const body = GD.slice(GD.indexOf('func _cmd_click'), GD.indexOf('func _cmd_key_press'))
+  const body = extractFunction(GD, '_cmd_click')
   assert.match(body, /params\.get\("node_path"/)
   assert.match(body, /params\.get\("world_position"/)
   assert.match(body, /unproject_position/)
@@ -209,7 +209,7 @@ test('click 支持 node_path / world_position，避免硬猜 3D 屏幕坐标', (
 })
 
 test('key_press 支持 route:"viewport"，未知键回执列出 available_keys', () => {
-  const body = GD.slice(GD.indexOf('func _cmd_key_press'), GD.indexOf('func _cmd_mouse_move'))
+  const body = extractFunction(GD, '_cmd_key_press')
   assert.match(body, /params\.get\("route"/)
   assert.match(body, /push_input/)
   assert.match(body, /available_keys/)
@@ -218,7 +218,7 @@ test('key_press 支持 route:"viewport"，未知键回执列出 available_keys',
 })
 
 test('spawn_node 与 headless operations 对未知属性给出实际可用属性列表', () => {
-  const spawn = GD.slice(GD.indexOf('func _cmd_spawn_node'), GD.indexOf('func _cmd_set_shader_param'))
+  const spawn = extractFunction(GD, '_cmd_spawn_node')
   assert.match(spawn, /_object_property_names/)
   assert.match(spawn, /Unknown property\(ies\)/)
   assert.match(spawn, /available_properties/)
@@ -237,26 +237,26 @@ test('spawn_node 与 headless operations 对未知属性给出实际可用属性
 })
 
 test('set_shader_param 未知 uniform 时列出 available_parameters', () => {
-  const body = GD.slice(GD.indexOf('func _cmd_set_shader_param'), GD.indexOf('func _cmd_audio_play'))
+  const body = extractFunction(GD, '_cmd_set_shader_param')
   assert.match(body, /get_shader_uniform_list/)
   assert.match(body, /available_parameters/)
   assert.match(body, /Unknown shader parameter/)
 })
 
 test('eval 编译失败提示覆盖字典键加引号 / := Variant / 块作用域 / 脱离场景', () => {
-  const body = GD.slice(GD.indexOf('func _cmd_eval'), GD.indexOf('func _indent_code'))
+  const body = extractFunction(GD, '_cmd_eval')
   assert.match(body, /dictionary keys must be quoted/)
   assert.match(body, /Variant/)
   assert.match(body, /block-scoped/)
   assert.match(body, /detached Node/)
-  const note = GD.slice(GD.indexOf('## @note Code is wrapped in `func _run():`'), GD.indexOf('func _cmd_eval'))
+  const note = extractFunction(GD, '_cmd_eval')
   assert.match(note, /quoted/)
   assert.match(note, /block-scoped/)
   assert.match(note, /queue_free/)
 })
 
 test('get_performance 启动瞬间不报误导性的 fps=1', () => {
-  const body = GD.slice(GD.indexOf('func _cmd_get_performance'), GD.indexOf('func _cmd_get_instance_info'))
+  const body = extractFunction(GD, '_cmd_get_performance')
   assert.match(body, /fps_provisional/)
   assert.match(body, /fps_source/)
   assert.match(body, /fps_monitor/)
@@ -288,12 +288,12 @@ test('新增命令同时进入 COMMANDS enum 与 dispatch', () => {
 
 test('quit 优雅退出：传播 WM_CLOSE_REQUEST 并在退出前回带快照', () => {
   assert.match(GD, /NOTIFICATION_WM_CLOSE_REQUEST/)
-  const body = GD.slice(GD.indexOf('func _cmd_quit'), GD.indexOf('func _do_quit'))
+  const body = extractFunction(GD, '_cmd_quit')
   assert.match(body, /_session_snapshot\(\)/, '退出前快照')
   assert.match(body, /_send_response\(/, '先回包再退出')
   assert.match(body, /_do_quit\(graceful, delay_frames, fallback_frames, exit_code\)/)
   assert.match(body, /"success": true[\s\S]*"quit_requested": true/)
-  const doQuit = GD.slice(GD.indexOf('func _do_quit'), GD.indexOf('func _cmd_pause_game'))
+  const doQuit = extractFunction(GD, '_do_quit')
   assert.match(doQuit, /tree\.root\.propagate_notification\(NOTIFICATION_WM_CLOSE_REQUEST\)/)
   assert.match(doQuit, /close_requested\.emit\(\)/)
   assert.match(doQuit, /tree\.quit\(exit_code\)/)
@@ -307,13 +307,13 @@ test('精确帧控制：pause_game / step_frames 单帧推进并在 post_draw �
   const spec = JSON.parse(readFileSync(new URL('../../plugin/command-spec.json', import.meta.url), 'utf8'))
   assert.ok(spec.commands.pause_game.keys.includes('paused'))
   for (const key of ['frames', 'physics', 'frame_type', 'pause_after']) assert.ok(spec.commands.step_frames.keys.includes(key), 'step_frames 索引缺: ' + key)
-  const step = GD.slice(GD.indexOf('func _step_one_render_frame'), GD.indexOf('func _step_one_physics_frame'))
+  const step = extractFunction(GD, '_step_one_render_frame')
   assert.match(step, /await tree\.process_frame/, '在 process_frame 时解冻')
   assert.match(step, /_freeze_start_step\(\)/)
   assert.match(step, /frame_post_draw/, '渲染完成后重新冻结')
   assert.match(step, /DisplayServer\.get_name\(\) == "headless"/, 'headless 退回 process_frame')
   assert.match(step, /_freeze_finish_step\(true\)/)
-  const advance = GD.slice(GD.indexOf('func _advance_game_frames'), GD.indexOf('# --- Condition helpers'))
+  const advance = extractFunction(GD, '_advance_game_frames')
   assert.match(advance, /tree\.paused = true/, '步进前先冻结')
   assert.match(advance, /"paused": tree\.paused/, '结束后报告暂停状态')
   assert.match(advance, /"interrupted": interrupted/, '提前暂停要报告 interrupted')
@@ -322,7 +322,7 @@ test('精确帧控制：pause_game / step_frames 单帧推进并在 post_draw �
 })
 
 test('capture_sequence / record_video：连续帧捕获、选择器与 manifest', () => {
-  const seq = GD.slice(GD.indexOf('func _cmd_capture_sequence'), GD.indexOf('func _cmd_record_video'))
+  const seq = extractFunction(GD, '_cmd_capture_sequence')
   assert.match(seq, /frames_raw is Array/)
   assert.match(seq, /count > 0/)
   assert.match(seq, /every/)
@@ -330,7 +330,7 @@ test('capture_sequence / record_video：连续帧捕获、选择器与 manifest'
   assert.match(seq, /step_mode/)
   assert.match(seq, /_run_capture_targets\(/)
   assert.match(seq, /"captures": captures/)
-  const rec = GD.slice(GD.indexOf('func _cmd_record_video'), GD.indexOf('# ══════════════════════════════════════════════════════════════════════════\n# 表达式求值'))
+  const rec = extractFunction(GD, '_cmd_record_video')
   assert.match(rec, /_capture_and_queue\(/)
   assert.match(rec, /_manifest\.json/)
   assert.match(rec, /JSON\.stringify\(manifest/)
@@ -344,21 +344,21 @@ test('capture_sequence / record_video：连续帧捕获、选择器与 manifest'
 })
 
 test('截图增强：format/quality/region/resize/return_image/async 与 worker 编码', () => {
-  const body = GD.slice(GD.indexOf('func _cmd_screenshot'), GD.indexOf('func _prepare_output_path'))
+  const body = extractFunction(GD, '_cmd_screenshot')
   for (const key of ['return_image', 'format', 'quality', 'width', 'height', 'scale', 'region', 'async']) {
     assert.ok(body.includes('params.get("' + key + '"'), 'screenshot 未读取参数: ' + key)
   }
   assert.match(body, /return_image:false requires save_path/)
   assert.match(body, /_normalize_capture_options\(/)
   assert.match(body, /_grab_viewport_image\(/)
-  const helpers = GD.slice(GD.indexOf('func _normalize_capture_options'), GD.indexOf('func _grab_viewport_image'))
+  const helpers = extractFunction(GD, '_normalize_capture_options')
   assert.match(helpers, /region has unknown key/)
   assert.match(helpers, /scale/)
-  const grab = GD.slice(GD.indexOf('func _grab_viewport_image'), GD.indexOf('func _save_image_file_sync'))
+  const grab = extractFunction(GD, '_grab_viewport_image')
   assert.match(grab, /get_region\(Rect2i/)
   assert.match(grab, /image\.resize\(/, '自定义分辨率')
   assert.match(grab, /INTERPOLATE_BILINEAR/)
-  const save = GD.slice(GD.indexOf('func _save_image_file_sync'), GD.indexOf('func _await_rendered_frame'))
+  const save = extractFunction(GD, '_save_image_file_sync') + '\n' + extractFunction(GD, '_run_image_task') + '\n' + extractFunction(GD, '_run_encode_task') + '\n' + extractFunction(GD, '_encode_image_sync')
   assert.match(save, /save_jpg\(target_path, clampf\(float\(quality\) \/ 100\.0/, 'JPEG 质量 1-100 映射到引擎 0..1')
   assert.match(save, /save_png\(target_path\)/)
   assert.match(save, /WorkerThreadPool\.add_task/, '异步编码/写盘')
@@ -367,23 +367,23 @@ test('截图增强：format/quality/region/resize/return_image/async 与 worker 
 })
 
 test('capture_on_event：condition / signal 两种触发、post_frames 与轮询', () => {
-  const reg = GD.slice(GD.indexOf('func _cmd_capture_on_event'), GD.indexOf('func _cmd_capture_on_event_poll'))
+  const reg = extractFunction(GD, '_cmd_capture_on_event')
   assert.match(reg, /condition/)
   assert.match(reg, /signal_name/)
   assert.match(reg, /Pass either condition OR node_path\+signal_name/)
   assert.match(reg, /available_signals/)
   assert.match(reg, /_event_watchers\[token\] = w/)
   assert.match(reg, /fails to connect|Failed to connect/, 'connect 失败要明确报错')
-  const anyHandler = GD.slice(GD.indexOf('func _on_event_signal_any'), GD.indexOf('func _cmd_capture_on_event'))
+  const anyHandler = extractFunction(GD, '_on_event_signal_any')
   assert.match(anyHandler, /__gdb_watcher_marker__/, '绑定 marker 识别 token，兼容任意参数个数的信号')
-  const trigger = GD.slice(GD.indexOf('func _on_event_trigger'), GD.indexOf('func _cmd_run_sequence'))
+  const trigger = extractFunction(GD, '_on_event_trigger')
   assert.match(trigger, /cooldown_until/)
   assert.match(trigger, /target_frame/)
   assert.match(trigger, /post_frames/)
   for (const fn of ['_watcher_tick', '_watcher_finish', '_watcher_check_done', '_event_watchers_on_physics']) {
     assert.match(GD, new RegExp('func ' + fn + '\\('), '缺少 ' + fn)
   }
-  const poll = GD.slice(GD.indexOf('func _cmd_capture_on_event_poll'), GD.indexOf('func _public_capture'))
+  const poll = extractFunction(GD, '_cmd_capture_on_event_poll')
   assert.match(poll, /cancel/)
   assert.match(poll, /remove/)
   assert.match(poll, /"captures": caps/)
@@ -396,7 +396,7 @@ test('capture_on_event：condition / signal 两种触发、post_frames 与轮询
 
 test('run_sequence：步骤校验、断言、等待、捕获与子命令复用', () => {
   const seqStart = GD.indexOf('func _sequence_step_kind')
-  const seq = GD.slice(seqStart, GD.indexOf('func _exit_tree', seqStart))
+  const seq = GD.slice(seqStart, GD.indexOf('func _ready()'))
   for (const kind of ['"key"', '"wait_frames"', '"wait_until"', '"eval"', '"assert"', '"click"', '"capture"', '"capture_frames"', '"check_errors"']) {
     assert.ok(seq.includes(kind), 'run_sequence 缺步骤类型: ' + kind)
   }
@@ -418,7 +418,7 @@ test('run_sequence：步骤校验、断言、等待、捕获与子命令复用',
 })
 
 test('profile：逐帧采样、百分位/1% low、CSV/JSON 导出', () => {
-  const body = GD.slice(GD.indexOf('func _profile_on_process'), GD.indexOf('func _cmd_profile'))
+  const body = extractFunction(GD, '_profile_on_process') + '\n' + extractFunction(GD, '_profile_summary')
   assert.match(body, /_profile_samples\.append/)
   assert.match(body, /fps_1pct_low/)
   assert.match(body, /fps_0p1pct_low/)
@@ -432,7 +432,7 @@ test('profile：逐帧采样、百分位/1% low、CSV/JSON 导出', () => {
   assert.match(GD, /func _profile_write_csv\(/)
   assert.match(GD, /func _profile_write_json\(/)
   assert.match(GD, /_profile_on_process\(\)/, '_process 里要调用采样')
-  const cmd = GD.slice(GD.indexOf('func _cmd_profile'), GD.indexOf('# --- UI semantic regions ---'))
+  const cmd = extractFunction(GD, '_cmd_profile')
   for (const action of ['"start"', '"stop"', '"status"', '"reset"', '"mark"']) assert.ok(cmd.includes(action), 'profile 缺 action: ' + action)
   const spec = JSON.parse(readFileSync(new URL('../../plugin/command-spec.json', import.meta.url), 'utf8'))
   assert.deepEqual(Object.keys(spec.commands.profile.actions).sort(), ['mark', 'reset', 'start', 'status', 'stop'])
@@ -442,7 +442,7 @@ test('profile：逐帧采样、百分位/1% low、CSV/JSON 导出', () => {
 })
 
 test('ui_regions：注册表、节点派生区域、点击/调用与响应不占用协议 id', () => {
-  const reg = GD.slice(GD.indexOf('# --- UI semantic regions ---'), GD.indexOf('func _exit_tree'))
+  const reg = GD.slice(GD.indexOf('# --- UI semantic regions ---'), GD.indexOf('func _cmd_get_ui_elements'))
   assert.match(reg, /func register_ui_region\(entry: Dictionary\) -> Dictionary/)
   assert.match(reg, /func unregister_ui_region\(id: String\) -> bool/)
   assert.match(reg, /func clear_ui_regions\(\) -> void/)
@@ -454,7 +454,7 @@ test('ui_regions：注册表、节点派生区域、点击/调用与响应不占
   assert.match(reg, /Input\.parse_input_event\(press_event\)/, 'click 模式注入真实鼠标按下')
   assert.match(reg, /node_obj\.call\(method\)/, 'invoke 模式调用方法')
   assert.match(reg, /emit_signal\(sig_name, cid, region_pub\)/)
-  const cmd = GD.slice(GD.indexOf('func _cmd_ui_regions'), GD.indexOf('func _exit_tree'))
+  const cmd = extractFunction(GD, '_cmd_ui_regions')
   assert.ok(!/"id": cid/.test(cmd), '响应顶层不能用 id：会被桥当成请求 id 回显而丢弃响包')
   assert.match(cmd, /"region_id": cid/)
   const spec = JSON.parse(readFileSync(new URL('../../plugin/command-spec.json', import.meta.url), 'utf8'))
@@ -466,7 +466,7 @@ test('ui_regions：注册表、节点派生区域、点击/调用与响应不占
 
 test('get_scene_tree：过滤、摘要与增量对比参数进入索引并实现', () => {
   const treeStart = GD.indexOf('func _cmd_get_scene_tree')
-  const treeCode = GD.slice(treeStart, GD.indexOf('func _make_tree_matcher', treeStart))
+  const treeCode = extractFunction(GD, '_cmd_get_scene_tree')
   for (const key of ['root_path', 'max_depth', 'type_filter', 'name_filter', 'changes_only', 'summary']) {
     assert.ok(treeCode.includes('params.get("' + key + '"'), 'get_scene_tree 未读取: ' + key)
   }
@@ -482,8 +482,8 @@ test('get_scene_tree：过滤、摘要与增量对比参数进入索引并实现
   }
 })
 
-test('get_instance_info 报协议 8 与 user_dir', () => {
-  const info = GD.slice(GD.indexOf('func _cmd_get_instance_info'), GD.indexOf('# --- Wait N Frames ---'))
-  assert.match(info, /"protocol": 8/)
+test('get_instance_info 报协议 9 与 user_dir', () => {
+  const info = extractFunction(GD, '_cmd_get_instance_info')
+  assert.match(info, /"protocol": 9/)
   assert.match(info, /"user_dir": OS\.get_user_data_dir\(\)/)
 })

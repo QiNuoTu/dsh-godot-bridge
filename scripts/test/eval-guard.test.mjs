@@ -38,7 +38,8 @@ const IMPL_FILES = [
 const BRIDGE = IMPL_FILES
   .map(function (f) { return readFileSync(fileURLToPath(new URL(f, import.meta.url)), 'utf8') })
   .join('\n\n')
-const SERVER = readFileSync(fileURLToPath(new URL('../../plugin/mcp_interaction_server.gd', import.meta.url)), 'utf8')
+import { readServerSource } from '../lib/server-source.mjs'
+const SERVER = readServerSource().text
 
 test('the default launch has no local debugger; diagnostic mode adds -d', () => {
   const plain = buildLaunchArgv('C:/godot/godot.exe', 'C:/proj', {})

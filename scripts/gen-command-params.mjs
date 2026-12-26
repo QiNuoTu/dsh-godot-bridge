@@ -1,9 +1,9 @@
 /**
- * 从 mcp_interaction_server.gd 生成两样东西，事实来源只有一个：
+ * 从 mcp_interaction_server.gd 与 plugin/server/*.gd 生成两样东西，事实来源只有一个：
  *
  *   1. `.agents/skills/godot-command-api/references/parameters.md`
  *      —— 按 action 分组的参数索引 + 枚举值清单
- *   2. `plugin/mcp_interaction_server.gd` 里 `# BEGIN/END GENERATED ACTIONS`
+ *   2. `plugin/server/base.gd` 里 `# BEGIN/END GENERATED ACTIONS`
  *      之间的 `ACTION_SETS` 常量
  *      —— 未知 action 报错时直接列出合法值
  *
@@ -16,12 +16,16 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { readServerSource } from './lib/server-source.mjs'
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
-const GD = path.join(ROOT, 'plugin', 'mcp_interaction_server.gd')
+const chainSrc = readServerSource()
+const GD = chainSrc.entry
+const BASE_GD = chainSrc.base
 const OUT = path.join(ROOT, '.agents', 'skills', 'godot-command-api', 'references', 'parameters.md')
 
-const src = fs.readFileSync(GD, 'utf8')
+const src = chainSrc.text
+const baseSrc = fs.readFileSync(BASE_GD, 'utf8')
 const lines = src.split('\n')
 
 const indentOf = (l) => l.match(/^\t*/)[0].length
@@ -151,7 +155,7 @@ for (const r of routes) {
 const md = []
 md.push('# godot_command 参数与动作索引（自动生成，勿手改）')
 md.push('')
-md.push('> 由 `scripts/gen-command-params.mjs` 从 `plugin/mcp_interaction_server.gd` 提取：')
+md.push('> 由 `scripts/gen-command-params.mjs` 从 `plugin/mcp_interaction_server.gd` 与 `plugin/server/*.gd` 提取：')
 md.push('> dispatch 决定命令，`match action:` / `if action ==` 决定合法动作，')
 md.push('> 各分支内实际读取的 `params.get(...)` 决定键名。服务端改动后运行 `npm run docs:params`。')
 md.push('')
@@ -284,13 +288,13 @@ fs.writeFileSync(SPEC_OUT, JSON.stringify(spec), 'utf8')
 const BEGIN = '# BEGIN GENERATED ACTIONS'
 const END = '# END GENERATED ACTIONS'
 const PARAMS_END = '# END GENERATED PARAMS'
-const bi = src.indexOf(BEGIN)
-const ei = src.indexOf(END)
-if (bi < 0 || ei < 0) throw new Error('mcp_interaction_server.gd 里缺少 GENERATED ACTIONS 标记区')
+const bi = baseSrc.indexOf(BEGIN)
+const ei = baseSrc.indexOf(END)
+if (bi < 0 || ei < 0) throw new Error('server/base.gd 里缺少 GENERATED ACTIONS 标记区')
 
 // 幂等：上一轮生成的 PARAMS 块也在替换区间内。否则每次运行都会把 PARAM_SETS
 // 再追加一份，第二次就成了重复的 const 定义，游戏直接编译失败。
-const pi = src.indexOf(PARAMS_END)
+const pi = baseSrc.indexOf(PARAMS_END)
 const cutEnd = pi >= 0 && pi > ei ? pi + PARAMS_END.length : ei + END.length
 
 // 参数键白名单：命令体级键 ∪ 各 action 分支键。服务端拿它做未知键检查，
@@ -307,8 +311,8 @@ for (const cmd of Object.keys(paramMap).sort()) {
 }
 paramLines.push('}')
 
-const head = src.slice(0, bi)
-const tail = src.slice(cutEnd)
+const head = baseSrc.slice(0, bi)
+const tail = baseSrc.slice(cutEnd)
 const block = BEGIN + ' — 由 npm run docs:params 生成，勿手改\n'
   + '# 每个命令的合法 action，用于 Unknown action 报错时直接列出来。\n'
   + gdLines.join('\n') + '\n'
@@ -317,7 +321,7 @@ const block = BEGIN + ' — 由 npm run docs:params 生成，勿手改\n'
   + '# 每个命令读取的参数键；派发时比对该表，未列出的键以 warnings 回报。\n'
   + paramLines.join('\n') + '\n'
   + PARAMS_END
-fs.writeFileSync(GD, head + block + tail, 'utf8')
+fs.writeFileSync(BASE_GD, head + block + tail, 'utf8')
 
 console.log('命令: ' + schema.length + '（带 action: ' + withActions.length + '，无 action: ' + plain.length + '）')
 console.log('ACTION_SETS: ' + sortedCmds.length + ' 条')

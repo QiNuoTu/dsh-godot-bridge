@@ -10,7 +10,8 @@ import { createInteractionTools } from '../../plugin/tools/interaction.mjs'
 import { createEngineTools } from '../../plugin/tools/engine.mjs'
 import { setGodot } from '../../plugin/lib/state.mjs'
 
-const GD = readFileSync(new URL('../../plugin/mcp_interaction_server.gd', import.meta.url), 'utf8')
+import { readServerSource, extractFunction } from '../lib/server-source.mjs'
+const GD = readServerSource().text
 const SPEC = JSON.parse(readFileSync(new URL('../../plugin/command-spec.json', import.meta.url), 'utf8'))
 
 test('新命令进入索引与枚举：wait_for / state / ui / clip', () => {
@@ -74,7 +75,7 @@ test('引擎实现存在：深度冻结、wait_for、state、ui、clip/AVI、场
   assert.match(GD, /Tween ownership is not exposed/)
   assert.match(GD, /RenderingServer\.frame_post_draw\.disconnect\(_clip_on_post_draw\)/)
   assert.match(GD, /oneshot|CONNECT_ONE_SHOT/)
-  const evalBlock = GD.slice(GD.indexOf('func _cmd_eval'), GD.indexOf('func _visible_property_names'))
+  const evalBlock = extractFunction(GD, '_cmd_eval') + '\n' + extractFunction(GD, '_eval_slot_for') + '\n' + extractFunction(GD, '_indent_code')
   assert.match(evalBlock, /_eval_slot_for\(/, 'eval 应复用编译槽')
   assert.match(evalBlock, /_eval_normalize_indent/, 'eval 应归一化空格缩进')
   const clipFn = GD.slice(GD.indexOf('func _cmd_clip'), GD.indexOf('func _exit_tree'))

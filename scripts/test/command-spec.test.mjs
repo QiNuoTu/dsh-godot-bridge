@@ -13,6 +13,7 @@
 // 运行：node --test scripts/test/command-spec.test.mjs
 
 import { test } from 'node:test'
+import { readServerSource } from '../lib/server-source.mjs'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { lookupCommand, listCommands, specAvailable } from '../../plugin/lib/command-spec.mjs'
@@ -118,7 +119,7 @@ test('notes 在两条查询路径上都返回', () => {
 })
 
 test('源码里的 @note 与索引同源，加注释必须重新生成', () => {
-  const gd = readFileSync(new URL('../../plugin/mcp_interaction_server.gd', import.meta.url), 'utf8')
+  const gd = readServerSource().text
   const inSource = [...gd.matchAll(/^## @note (.+)$/gm)].length
   const spec = JSON.parse(readFileSync(new URL('../../plugin/command-spec.json', import.meta.url), 'utf8'))
   const inSpec = Object.values(spec.commands).reduce((n, c) => n + (Array.isArray(c.notes) ? c.notes.length : 0), 0)

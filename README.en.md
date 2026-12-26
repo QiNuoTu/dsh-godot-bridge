@@ -2,7 +2,7 @@
 
 # dsh-godot-bridge
 
-[![version](https://img.shields.io/badge/version-0.2.3-58a6ff?style=flat-square)](https://github.com/QiNuoTu/dsh-godot-bridge/releases)
+[![version](https://img.shields.io/badge/version-3.0.0-58a6ff?style=flat-square)](https://github.com/QiNuoTu/dsh-godot-bridge/releases)
 [![DSH](https://img.shields.io/badge/DSH-0.3.0%20~%200.4.0-1f6feb?style=flat-square)](https://github.com/deepseek-ai/deepseek-harness)
 [![Godot](https://img.shields.io/badge/Godot-4.8-478cbf?style=flat-square&logo=godotengine&logoColor=white)](https://godotengine.org)
 [![license](https://img.shields.io/badge/license-MIT-3fb950?style=flat-square)](LICENSE)
@@ -261,6 +261,18 @@ On top of round six's engine-side capabilities, **all valuable Node-layer and la
 Dependency note: `ajv` is declared as a dependency and loaded tolerantly (`createRequire` with fallback validation) so missing `node_modules` can never break screenshot/click/eval tools. Protocol is **9**; server index has 125 entries (including `get_instance_info`), 124 callable game commands (61 with actions, 63 direct) plus `command:"test"`. Duplicate/overlapping implementations were benchmarked on real Godot 4.8: for 12 consecutive 1920×1080 PNG screenshots, worker-thread async encoding (default `async:true`) sustained **113.8 FPS avg** with **17.0 ms p95** frame time vs **43.5 FPS** and **74.0 ms p95** for main-thread sync encoding — 2.6× the FPS and 4.3× lower p95 — so worker async stays the default. On a 2,000-node scene, full nested tree cost ~69 KB (26 ms), a 500-row compact page ~21 KB (14.5 ms), `changes_only` ~381 B (16 ms) and `summary` ~272 B (11 ms), so all tree modes remain available by parameter.
 
 Verified: `npm test` **224 tests pass** (including new `output-shape` suites); `npm run check` passes; live Godot 4.8.stable runs verified zero project file edits, private desktop/cursor launch and graceful stop, session/fresh profile persistence and cleanup, `pending` stop on timeout, unmodified codex `impact`/`observe`/`regression` plans, `$int64` round trips, output paging/truncation/batch filtering, multi-frame sheet screenshots, `profile sample`, and verified AVI output (`finalized:true`, exact frame count and `actual_fps`).
+
+### Round eight: TCP interaction server modular split (3.0.0)
+
+Splits the former 11,291-line monolith `plugin/mcp_interaction_server.gd` into **one thin entry + 21 domain base modules** under `plugin/server/` (150–1,115 lines each, ~520 average). This is the **3.0.0** structural major release.
+
+- **Inheritance chain topology**: `mcp_interaction_server.gd` (137 lines: `extends` + `_ready`/`_process`/`_physics_process`/`_exit_tree`) → `server/20_dispatch_sequence.gd` (batch, `_handle_command`, `_dispatch_command`, `run_sequence`) → domain modules (`render_env`, `scene_nodes`, …) → `server/01_value_json.gd` → `server/base.gd` (`extends Node`, holding every `signal`, `const`, member `var` including generated `ACTION_SETS`/`PARAM_SETS`, plus response and int64 wire helpers).
+- **Zero behavior drift**: all 308 function bodies (with doc comments and `@note`) are byte-identical to the original file. Module order comes from a function/bucket dependency graph with Tarjan SCC merging and topological sort, guaranteeing **every cross-module call targets an ancestor or same-module function** (static check: 0 violations). Keeping all member state in `base.gd` means no variable reference needed rewriting.
+- **Works outside `res://`**: modules use relative `extends "xx.gd"` resolved per script directory, so the external launcher (`--script launch.gd`) still loads everything without touching the user's `project.godot` or `autoload/`.
+- **Protocol stays 9**: commands, parameters and responses are unchanged from 0.2.3, so a 3.0.0 plugin can adopt a running 0.2.3 instance (and vice versa).
+- **Tooling and tests**: new `scripts/lib/server-source.mjs` follows the `extends` chain to produce ordered sources; `npm run docs:params` extracts from the combined chain and writes generated tables into `server/base.gd`; contract tests use `extractFunction` instead of positional slices. Removed the dead legacy `ensureInteractionAutoload` copy helper from `runtime.mjs`.
+
+Verified: **224 unit tests pass**, `npm run check` passes, Godot 4.8 `--check-only` compiles the whole chain (exit 0), live external-launcher launch and graceful quit succeed, unmodified codex `impact`/`observe`/`regression` plans all pass, and 28 representative command checks across all 20 domain modules pass end to end.
 
 ### Not covered
 

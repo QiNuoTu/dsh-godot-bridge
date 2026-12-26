@@ -2,7 +2,7 @@
 
 # dsh-godot-bridge
 
-[![version](https://img.shields.io/badge/version-0.2.3-58a6ff?style=flat-square)](https://github.com/QiNuoTu/dsh-godot-bridge/releases)
+[![version](https://img.shields.io/badge/version-3.0.0-58a6ff?style=flat-square)](https://github.com/QiNuoTu/dsh-godot-bridge/releases)
 [![DSH](https://img.shields.io/badge/DSH-0.3.0%20~%200.4.0-1f6feb?style=flat-square)](https://github.com/deepseek-ai/deepseek-harness)
 [![Godot](https://img.shields.io/badge/Godot-4.8-478cbf?style=flat-square&logo=godotengine&logoColor=white)](https://godotengine.org)
 [![license](https://img.shields.io/badge/license-MIT-3fb950?style=flat-square)](LICENSE)
@@ -264,6 +264,28 @@ dsh plugin --profile web add github:QiNuoTu/dsh-godot-bridge
 依赖与兼容：新增 `ajv`（仅测试计划 schema 校验，采用容错加载，缺失时不影响其余工具）。协议升到 **9**，服务端命令索引 125 条（含内部 `get_instance_info`；其中 61 条带 action 分支），另有 124 条可调用游戏命令与 Node 侧 `command:"test"` 计划模式。重复实现按实机基准保留更优者：在 1920×1080 PNG 连续 12 张截图测试中，worker 线程异步编码（默认 `async:true`）平均 **113.8 FPS**、p95 帧耗时 **17.0ms**，而主线程同步编码仅 **43.5 FPS**、p95 **74.0ms**（帧率 2.6 倍、p95 低 4.3 倍），故默认保留 worker 异步编码；2000 节点场景下嵌套全树约 69 KB（26ms），紧凑分页 500 行约 21 KB（14.5ms）、`changes_only` 增量约 381 B（16ms）、`summary` 约 272 B（11ms），因此 `get_scene_tree` 同时保留四种模式供按需取用。
 
 验证：`npm test` **224 条全部通过**（新增 `output-shape` 等回归组）；`npm run check` 通过；本机 **Godot 4.8.stable** 实跑验证：外部启动器零工程文件改动、私有桌面/光标隔离启动与优雅退出、会话/全新存档隔离与自动清理、`pending` 不超时强杀、codex 原版 `impact` / `observe` / `regression` 三份测试计划（含重启、视觉断言、产物与 AVI 短片）全部通过、`$int64` 读写与精度保护、输出分页/截断/批量过滤、多帧联系表截图、`profile sample` 与录像 AVI 自动校验（`finalized:true`、帧数与 `actual_fps` 准确）。
+
+### 第八轮：TCP 交互服务器模块化拆分（3.0.0）
+
+将原先 11,291 行的单文件 `plugin/mcp_interaction_server.gd` 拆分为 **1 个薄入口 + 21 个领域基类模块**（`plugin/server/`，单模块 150–1115 行，平均约 520 行）。版本升至 **3.0.0**（结构大版本）。
+
+```text
+mcp_interaction_server.gd (137 行：extends、_ready / _process / _physics_process / _exit_tree)
+  └─ server/20_dispatch_sequence.gd   batch / _handle_command / _dispatch_command / run_sequence
+      └─ server/19_render_env.gd      环境/相机/灯光/画布/调试绘制/shader
+          └─ server/18_scene_nodes.gd 属性读写/调用方法/节点创建删除/场景切换/分组
+              └─ … 共 21 级领域模块，逐级 extends 上一级 …
+                  └─ server/01_value_json.gd  JSON/Variant 与类型兼容辅助
+                      └─ server/base.gd      extends Node：全部信号/常量/成员变量（含生成的 ACTION_SETS、PARAM_SETS）+ 回包与 int64 编解码
+```
+
+- **纯结构重构、零行为漂移**：全部 308 个函数（含文档注释与 `@note`）的字节级内容与原文件一致；通过依赖图 + Tarjan SCC 强连通合并 + 拓扑排序排定继承链，保证**所有跨模块函数调用只指向祖先模块或同模块函数**（静态校验 0 冲突）。所有成员变量与常量集中在 `base.gd`，因此任意模块访问共享状态都无需修改一行引用代码。
+- **外部加载兼容**：每个模块使用相对 `extends "xx.gd"` / `"base.gd"`，在非侵入启动器（`--script launch.gd`）从工程外部加载插件目录时，相对路径按各 `.gd` 文件所在目录解析——**依旧不修改用户工程 `project.godot`、不写工程 `autoload`**。
+- **协议保持 9**：命令、参数、返回值与 0.2.3 完全一致，因此 3.0.0 插件可直接接管 0.2.3（协议 9）运行中的实例；3.0.0 新拉起的实例行为与 0.2.3 字节级一致。
+- **索引与测试适配**：新增 `scripts/lib/server-source.mjs`，沿入口 `extends` 链解析模块顺序并合并源码；`npm run docs:params` 从合并源码提取索引、把生成的 `ACTION_SETS`/`PARAM_SETS` 写回 `server/base.gd`；契约测试改为按函数名精确提取函数体（`extractFunction`），不再依赖函数在单文件里的物理相邻顺序。
+- **清理死代码**：移除 `runtime.mjs` 中已无调用方、且会把单文件拷进用户工程 `autoload/` 的旧安装器 `ensureInteractionAutoload`（非侵入 `launch.gd` 已全面取代它）。
+
+验证：`npm test` **224 条全部通过**、`npm run check` 通过；Godot 4.8 `--check-only` 对整条模块继承链编译 exit 0；实机验证：外部启动器拉起与优雅退出、原版 `impact` / `observe` / `regression` 三份测试计划全部通过，以及覆盖全部 20 个领域模块的 28 项代表命令回归（输入/场景树/属性/信号/状态/冻结步进/动画/物理/环境渲染/截图/序列/事件短片/profile/音频/系统/UI/语义区域/批量/测试序列/退出）全部通过。
 
 ### 未覆盖
 

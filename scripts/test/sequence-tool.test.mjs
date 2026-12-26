@@ -68,7 +68,7 @@ test('新工具已注册：godot_run_sequence / godot_profile 及声明', () => 
   assert.ok(prof, '缺少 godot_profile')
   assert.ok(prof.properties.action)
   assert.ok(prof.properties.save_path)
-  assert.deepEqual(prof.properties.action.enum, ['start', 'stop', 'status', 'reset', 'mark'])
+  assert.deepEqual(prof.properties.action.enum, ['start', 'stop', 'status', 'reset', 'mark', 'sample'])
   for (const key of ['label', 'events', 'snapshot', 'compare_to', 'threshold_ms', 'top']) {
     assert.ok(prof.properties[key], 'godot_profile 缺少参数: ' + key)
   }

@@ -1,6 +1,6 @@
 # godot_command 参数与动作索引（自动生成，勿手改）
 
-> 由 `scripts/gen-command-params.mjs` 从 `plugin/mcp_interaction_server.gd` 提取：
+> 由 `scripts/gen-command-params.mjs` 从 `plugin/mcp_interaction_server.gd` 与 `plugin/server/*.gd` 提取：
 > dispatch 决定命令，`match action:` / `if action ==` 决定合法动作，
 > 各分支内实际读取的 `params.get(...)` 决定键名。服务端改动后运行 `npm run docs:params`。
 
