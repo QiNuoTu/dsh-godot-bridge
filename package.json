@@ -1,6 +1,6 @@
 {
   "name": "dsh-godot-bridge",
-  "version": "3.0.0",
+  "version": "0.3.0",
   "description": "Godot 4.x 全栈游戏开发。让 AI 通过 TCP 交互服务器操作引擎：场景检视、场景搭建、输入注入、截图查看、项目文件编辑与导出。",
   "license": "MIT",
   "keywords": [
