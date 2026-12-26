@@ -6,7 +6,7 @@ whenToUse: 调用 godot_command 前后；遇到命令无响应、参数被忽略
 
 # godot_command 参数参考
 
-> 3.0.0 起服务端脚本拆分为模块：`plugin/mcp_interaction_server.gd` 是叶子入口（生命周期与 TCP 循环），领域实现位于 `plugin/server/*.gd`（`base.gd` 持有全部共享变量/常量与 `ACTION_SETS`/`PARAM_SETS`，其余模块按依赖顺序以 `extends` 串联）。修改命令后照常执行 `npm run docs:params`（它沿 `extends` 链读取全部模块并更新 `server/base.gd` 的生成表）。
+> 0.3.0 起服务端脚本拆分为模块：`plugin/mcp_interaction_server.gd` 是叶子入口（生命周期与 TCP 循环），领域实现位于 `plugin/server/*.gd`（`base.gd` 持有全部共享变量/常量与 `ACTION_SETS`/`PARAM_SETS`，其余模块按依赖顺序以 `extends` 串联）。修改命令后照常执行 `npm run docs:params`（它沿 `extends` 链读取全部模块并更新 `server/base.gd` 的生成表）。
 
 `godot_command` 是一条 **socket 命令通道**，不是 RPC 框架：服务端在游戏进程里解析 JSON，
 按 `command` 分发，从 `params` 字典里按键取值。**键名错了不会报错，只会被当成没传**，
