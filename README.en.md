@@ -21,6 +21,8 @@ Planning, coding, scene assembly, debugging, screenshot verification and releasi
 > **This repository is a fix fork of [Smalldy/godot-bridge](https://github.com/Smalldy/godot-bridge).** The in-game TCP interaction server, the command set and all Godot-side GDScript come from that project — thanks to [Smalldy](https://github.com/Smalldy) for the foundation. Not affiliated with the upstream author.
 >
 > Thanks also to [akira399/dsh-godot-skill](https://github.com/akira399/dsh-godot-skill) (the `godot-4-development` skill, MIT) and [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) (the host framework). Full credits [below](#credits).
+>
+> 🤖 **If you are using Codex (OpenAI Codex CLI / Codex desktop), please use the dedicated Codex-native version instead: [KKqqCat/codex-godot-bridge](https://github.com/KKqqCat/codex-godot-bridge)**. Go to that repository and follow its README for Codex setup (its stdio MCP channel, `install.ps1` registration and usage guide are maintained there). This repository targets the **DeepSeek Harness (DSH)** plugin ecosystem. Special thanks to `codex-godot-bridge`: many of our capabilities — deep freeze and frame stepping, `wait_for`, semantic `ui`, state snapshots, event clips, screenshot comparison, non-invasive launch and save/desktop isolation, test plans, output shaping and 64-bit integer handling — were adopted or merged from it. The two are sibling projects serving different hosts and borrowing from each other.
 
 ## Requirements
 
@@ -225,7 +227,7 @@ Verified: **203 tests pass** (new `launch-options`, `exit-report` and `sequence-
 
 ### Round six: merging useful capabilities from the codex downstream fork (0.4.0)
 
-Selected the improvements from the independent `codex-godot-bridge` fork that matter most for driving and testing games and fit this plugin's architecture (Node tool layer + single-file autoload), leaving out its Codex/stdio transport and desktop-isolation launcher:
+Selected the improvements from our sibling project [`KKqqCat/codex-godot-bridge`](https://github.com/KKqqCat/codex-godot-bridge) that matter most for driving and testing games and fit this plugin's architecture (the Codex/stdio transport is never merged; its non-invasive launcher and desktop isolation were later adopted in 0.2.3 — full [credits](#credits) below):
 
 | Capability | Implementation |
 |---|---|
@@ -327,6 +329,8 @@ This plugin builds on work from projects upstream and downstream of it:
 - **[akira399/dsh-godot-skill](https://github.com/akira399/dsh-godot-skill)** — the upstream implementation of the `godot-4-development` skill (MIT, © 2026 akira399). Its body is merged verbatim into `plugin/skills/godot-4-development/` with the license text distributed alongside; this plugin only prepends a short note about working with the tools and does not alter the original.
 - **[Godot Engine documentation](https://docs.godotengine.org/en/4.x/about/list_of_features.html)** — the `godot-4-development` skill is organized around the official feature list, and its class-reference and tutorial links point at the official docs.
 - **[DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)** — the host framework the plugin runs on, and the `skills` / `tools` / `systemPrompt` service contracts.
+- **[KKqqCat/codex-godot-bridge](https://github.com/KKqqCat/codex-godot-bridge)** — a Codex-focused sibling project derived from this repo (also built on [Smalldy/godot-bridge](https://github.com/Smalldy/godot-bridge)). We adopted and merged a great deal of its work: deep freeze/`inspect` on `pause_game` and frozen `step_frames`, `await_signal` pause-on-emit and `wait_for` conditions, `state` property snapshots/restore, semantic `ui` control actions and `uv` clicks, `key_press` chords, rolling-buffer `clip` silent MJPEG AVI clips, screenshot `probes`/`compare_to` and `capture_sequence` contact sheets, compact row `get_scene_tree` with snapshot diffs, `profile` events/mark/baseline comparison, `eval` slot pooling and indentation normalization; plus — merged in **0.2.3** — its non-invasive `--script` external launcher, `user_data` save isolation, Windows private desktop and cursor guard, test plans (templates/`dry_run`/typed and visual assertions/failure context/`report.json`), output shaping and cursor pagination, 64-bit integer precision handling, and AVI container verification. Sincere thanks to **KKqqCat** for all of it.
+  - **Which repo should you use?** **Codex users: please go directly to [KKqqCat/codex-godot-bridge](https://github.com/KKqqCat/codex-godot-bridge)** and follow its README for Codex MCP registration and installation (it natively maintains the Codex stdio server and setup scripts). **DSH users: keep using this repository.** Each project fits its own host's native tooling best.
 
 ## License
 

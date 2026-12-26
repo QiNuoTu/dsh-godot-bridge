@@ -21,6 +21,8 @@ DSH 插件：**Godot 4.x 全栈游戏开发**。让 AI 通过 TCP 交互服务�
 > **本仓库基于 [Smalldy/godot-bridge](https://github.com/Smalldy/godot-bridge) 修复而来。** 游戏内 TCP 交互服务器、命令集与全部 Godot 端 GDScript 都出自该项目——感谢原作者 [Smalldy](https://github.com/Smalldy) 打下的底子。本仓库与原作者无隶属关系。
 >
 > 同样感谢 [akira399/dsh-godot-skill](https://github.com/akira399/dsh-godot-skill)（`godot-4-development` 技能，MIT）与 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)（宿主框架）。完整致谢见[文末](#致谢)。
+>
+> 🤖 **如果你使用的是 Codex（OpenAI Codex CLI / Codex 桌面端），请直接使用专为 Codex 适配的版本：[KKqqCat/codex-godot-bridge](https://github.com/KKqqCat/codex-godot-bridge)**。请前往该仓库并按其 README 的 Codex 接入说明安装（stdio MCP 通道、`install.ps1` 注册与使用指南都在那里维护）；本仓库面向 **DeepSeek Harness（DSH）** 插件生态。我们特别感谢 `codex-godot-bridge`：本项目的深度冻结与帧控制、`wait_for`、语义 `ui`、状态快照、事件短片、截图对比、非侵入启动与存档/桌面隔离、测试计划、输出整形与 64 位整数等大量能力都吸收/合并自它，二者是面向不同宿主、互相借鉴的姊妹版本。
 
 ## 环境要求
 
@@ -224,7 +226,7 @@ dsh plugin --profile web add github:QiNuoTu/dsh-godot-bridge
 
 ### 第六轮：合并 codex 下游分支的重要能力（0.4.0）
 
-从独立下游仓库 `codex-godot-bridge` 中筛选出对 AI 驱动游戏测试价值最高、且能落在本插件「Node 工具层 + 单文件 autoload」架构里的改进，忽略其 Codex/stdio 传输层与桌面隔离实现：
+从独立姊妹仓库 [`KKqqCat/codex-godot-bridge`](https://github.com/KKqqCat/codex-godot-bridge) 中筛选出对 AI 驱动游戏测试价值最高、且能落在本插件架构里的改进（Codex/stdio 传输层始终不并入；其非侵入启动与桌面隔离后来在 0.2.3 也已吸收，完整致谢见[文末](#致谢)）：
 
 | 能力 | 实现 |
 |---|---|
@@ -340,6 +342,8 @@ $GODOT --headless --path . --script scripts/test/signal_arity.gd
 - **[akira399/dsh-godot-skill](https://github.com/akira399/dsh-godot-skill)** —— `godot-4-development` 技能的上游实现（MIT，© 2026 akira399）。技能正文逐字合入本仓库的 `plugin/skills/godot-4-development/`，许可文本随目录一起分发；本插件只在其前追加一段工具配合说明，不改动原文。
 - **[Godot Engine 文档](https://docs.godotengine.org/zh-cn/4.x/about/list_of_features.html)** —— `godot-4-development` 技能依据官方《特性列表》整理，类参考与教程链接均指向官方文档。
 - **[DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)** —— 插件所依赖的宿主框架，以及 `skills` / `tools` / `systemPrompt` 的服务契约。
+- **[KKqqCat/codex-godot-bridge](https://github.com/KKqqCat/codex-godot-bridge)** —— 基于本项目衍生的 Codex 专用姊妹版本（同样在 [Smalldy/godot-bridge](https://github.com/Smalldy/godot-bridge) 之上演进）。本项目先后从它那里吸收合并了大量关键设计：`pause_game` 深度冻结/`inspect` 与冻结态 `step_frames`、`await_signal` 当帧暂停与 `wait_for` 条件等待、`state` 属性快照与恢复、`ui` 标准控件语义操作与 `uv` 点击、`key_press` 和弦输入、`clip` 前后帧滚动缓存与静音 MJPEG AVI、`screenshot` 像素探针/`compare_to` 与 `capture_sequence` 联系表、`get_scene_tree` 紧凑行视图与快照差异、`profile` 事件时间线/标记/基线对比、`eval` 编译槽复用与缩进归一化；以及 **0.2.3** 并入的非侵入 `--script` 外部启动器、`user_data` 存档隔离、Windows 私有桌面与光标隔离守卫、测试计划（模板/`dry_run`/强类型与视觉断言/失败取证/`report.json`）、输出整形与游标分页、64 位整数精确处理与录像 AVI 封装校验。在此向作者 **KKqqCat** 致以诚挚谢意。
+  - **宿主选择引导**：**Codex 用户请直接前往 [KKqqCat/codex-godot-bridge](https://github.com/KKqqCat/codex-godot-bridge)**，按其 README 完成 Codex 的 MCP 注册与安装（它原生维护 Codex stdio 服务与接入脚本）；**DSH 用户继续使用本仓库**。两边都在各自宿主的原生工具链里发挥最佳效果，无需互相替代。
 
 ## 许可证
 
