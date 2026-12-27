@@ -23,6 +23,7 @@ import { tmpdir } from 'node:os'
 import { dirname, isAbsolute, join, resolve as resolvePath } from 'node:path'
 import { summarizeOutput } from './diagnostics.mjs'
 import { inspectMovie } from './movie.mjs'
+import { autoImportResultFields, inspectProjectImport } from './project-import.mjs'
 import {
   buildLauncherArgv,
   classifyDebuggerExit,
@@ -418,6 +419,14 @@ export function createRuntime(ctx, config, opts) {
     const spawnOpts = { ...builderOpts, mute, ...(maxFps !== undefined ? { max_fps: maxFps } : {}) }
     if (launch.audio_driver && mute && launch.audio_driver !== 'Dummy') spawnOpts.audio_driver = 'Dummy'
 
+    // 新项目直接启动（含 headless）同样会因缺导入产物报错；启动前补一次导入。
+    let autoImport = null
+    try {
+      autoImport = await ensureProjectImported(gp, projectPath, exec.signal)
+    } catch (e) {
+      autoImport = { performed: true, success: false, reason: 'error', error: String((e && e.message) || e) }
+    }
+
     let profile
     try {
       profile = await resolveUserProfile(launch, projectPath, exec)
@@ -604,6 +613,7 @@ export function createRuntime(ctx, config, opts) {
       ...(debugNote ? debugNote : {}),
       ...(logWarning ? { log_warning: logWarning } : {}),
       ...(extra.conflictNote ? { conflict: extra.conflictNote } : {}),
+      ...autoImportResultFields(autoImport),
       ...(diagnosis || {}),
       ...(watchResult || {}),
       note: ready && debuggerWatch === null
@@ -933,6 +943,35 @@ export function createRuntime(ctx, config, opts) {
       if (handle.collected && handle.collected.stderr) err = handle.collected.stderr.readFrom(0).text || ''
     } catch (e) {}
     return { out: out, err: err, exitCode: outcome.exitCode }
+  }
+
+  // 新项目/未导入资源的项目：`.godot/imported` 缺失（或为空）且项目里有可导入
+  // 资源时，先跑一次 `godot --headless --import`。否则 headless 运行/加载贴图会
+  // 因缺 `.ctex` 直接失败。返回轻量摘要，调用方用 autoImportResultFields 挂到回执。
+  async function ensureProjectImported(godotExe, projectPath, signal) {
+    let info
+    try { info = inspectProjectImport(projectPath) } catch (e) { return { performed: false, reason: 'inspect_error' } }
+    if (!info.needed) return { performed: false, reason: info.reason }
+    if (!godotExe) return { performed: true, success: false, reason: info.reason, error: 'Godot executable not available' }
+    let res
+    try {
+      res = await runGodotHeadless(godotExe, projectPath, ['--import'], signal)
+    } catch (e) {
+      return { performed: true, success: false, reason: info.reason, error: String((e && e.message) || e) }
+    }
+    if (res && res.spawnError) {
+      return { performed: true, success: false, reason: info.reason, error: 'spawn failed: ' + res.spawnError }
+    }
+    const exitCode = res && typeof res.exitCode === 'number' && Number.isFinite(res.exitCode) ? res.exitCode : null
+    const out = {
+      performed: true,
+      success: exitCode === 0,
+      reason: info.reason,
+      exit_code: exitCode,
+      assets: info.sample_assets || [],
+    }
+    if (exitCode !== 0) out.stderr = String((res && res.err) || '').slice(-800)
+    return out
   }
 
   // 无 --script 的无头 Godot（例如导出）：godot --headless --path <p> <args>。
@@ -1635,6 +1674,7 @@ export function createRuntime(ctx, config, opts) {
     runHeadless,
     runGodotHeadless,
     runHeadlessBounded,
+    ensureProjectImported,
     resolveScriptFile,
     // 项目文件
     ensureDir,

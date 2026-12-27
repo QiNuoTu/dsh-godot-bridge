@@ -298,15 +298,20 @@ test('godot_screenshot：新参数透传，return_image:false 不读附件，jpg
   assert.equal(attachCalls.length, 0, 'return_image:false 时不能读回/附加图片')
 
   const second = harness({ success: true, path: 'C:/tmp/a.jpg', format: 'jpg', width: 320, height: 180 })
-  const res = await second.find('godot_screenshot').execute({ save_path: 'C:/tmp/a.jpg', format: 'jpg' }, { signal: 'sig' })
-  assert.equal(second.attachCalls.length, 1)
+  const res = await second.find('godot_screenshot').execute({ save_path: 'C:/tmp/a.jpg', format: 'jpg', return_image: true }, { signal: 'sig' })
+  assert.equal(second.attachCalls.length, 1, '只有显式 return_image:true 才回读附件')
   assert.equal(second.attachCalls[0].input.mediaType, 'image/jpeg')
   assert.equal(second.attachCalls[0].input.name, 'screenshot.jpg')
   assert.deepEqual(res.image, IMAGE)
 })
 
-test('godot_screenshot：未传新参数时不往 params 塞空键（兼容旧行为）', async () => {
-  const { find, calls } = harness({ success: true, width: 2, height: 2, data: 'AA==' })
-  await find('godot_screenshot').execute({}, { signal: undefined })
-  assert.deepEqual(calls[0].params, {})
+test('godot_screenshot：未传 save_path/return_image 时默认落盘且不内联', async () => {
+  const { find, calls, attachCalls } = harness({ success: true, width: 2, height: 2 })
+  const res = await find('godot_screenshot').execute({}, { signal: undefined })
+  assert.ok(calls[0].params.save_path.startsWith('user://shots/shot-'))
+  assert.ok(calls[0].params.save_path.endsWith('.png'))
+  assert.equal(calls[0].params.return_image, false)
+  assert.equal(attachCalls.length, 0)
+  assert.equal(res.disk_only, true)
+  assert.equal(res.image, undefined)
 })

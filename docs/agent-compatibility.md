@@ -4,7 +4,7 @@
 >
 > 目标：让你在不破坏用户工程、不抢占连接、不杀错进程、不绕过宿主沙盒的前提下，稳定驱动 Godot 4.x。
 >
-> 版本与协议基准：插件 **`0.3.x`**（`0.3.0` 为模块化基线，`0.3.1` 修复参数 schema 兼容性，`0.3.2` 修复使用反馈并新增 `wait_frames` 别名） · 游戏内桥协议 **`protocol: 9`** · DSH 基线 **`>=0.3.0-0 <0.4.0`**。
+> 版本与协议基准：插件 **`0.3.x`**（`0.3.0` 为模块化基线，`0.3.1` 修复参数 schema 兼容性，`0.3.2` 修复使用反馈并新增 `wait_frames` 别名，`0.3.3` 补齐 `click` 的按住 motion 事件、自动导入新项目资源、截图默认落盘只回轻量路径） · 游戏内桥协议 **`protocol: 9`** · DSH 基线 **`>=0.3.0-0 <0.4.0`**。
 
 - 完整工具与命令参数表见 [API 参考](./api-reference.md)，仓库文件职责见 [文件文档](./file-structure.md)。
 - 本文按接入路径分四章：**A. 在 DSH 中通过 `godot_*` 工具使用**（最省心） → **B. 外部 Agent 直连游戏内 TCP 桥（不经 DSH）** → **C. 在 DSH 内与其他插件/agent 并存互操作** → **D. 协议字段、类型编码与排错手册**。任何接入方式都建议先读第 D 章的“铁律”。
@@ -90,11 +90,11 @@ For agents that prefer English instructions, this block summarizes the non-negot
 | | `godot_get_debug_output` | 增量或全量读 stdout/stderr，`format:"summary"` 返回去重分组的错误诊断 |
 | 运行时交互 | `godot_command` | 万能命令通道（126 个游戏内命令 + `command:"test"` 测试计划 + 批量/分页/截断整形） |
 | | `godot_command_spec` | 静态查命令合法键、`action` 分支与枚举，支持 `commands=[...]`（最多 12 个）一次查 |
-| | `godot_screenshot` | 截图落盘 + 内联图片回传，支持 `save_path`/`region`/`scale`/`probes`/`compare_to`/多帧 |
+| | `godot_screenshot` | 默认落盘只回轻量路径（无 `save_path` 自动写 `.godot-bridge/shots/`，`return_image:false` 默认；显式 `return_image:true` 才回读并内联图片），支持 `save_path`/`max_width`/`region`/`scale`/`probes`/`compare_to`/多帧 |
 | | `godot_run_sequence` | 一次调用跑带断言、抓帧、错误检查（`check_errors`）的步骤序列 |
 | | `godot_profile` | 性能采样（`action:"sample"` 一次采样、`start/stop` 等）与逐帧时间线 |
-| 无头与校验 | `godot_run_headless` | 有界无头批处理（自动注入 `GODOT_BRIDGE_NO_SERVER=1` 避免抢端口） |
-| | `godot_headless_op` | 17 个无头静态操作（建场景、改节点、读 `.tscn`、导入资源等），不需要运行中的游戏 |
+| 无头与校验 | `godot_run_headless` | 有界无头批处理（自动注入 `GODOT_BRIDGE_NO_SERVER=1` 避免抢端口）；新项目有可导入资源但缺 `.godot/imported` 时自动先跑 `--import`（`auto_imported:true`） |
+| | `godot_headless_op` | 17 个无头静态操作（建场景、改节点、读 `.tscn`、导入资源等），不需要运行中的游戏；非导入操作前同样自动补导入 |
 | | `godot_validate_script` | 用 Godot `--check-only` 校验脚本编译，区分语法错误、项目文件损坏与级联未声明标识符 |
 | 工程文件 | `godot_project_op` | 7 个分支（建工程、写脚本、`project.godot` 设置、autoload、输入映射、导出预设、导出），键白名单严格报错 |
 

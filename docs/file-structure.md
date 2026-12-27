@@ -1,6 +1,6 @@
 # 文件与目录文档
 
-> 本文档说明 `dsh-godot-bridge`（版本 `0.3.2`）仓库各目录与文件的职责、相互依赖关系、发布时哪些文件会被打包，以及修改时应该去哪个文件。
+> 本文档说明 `dsh-godot-bridge`（版本 `0.3.3`）仓库各目录与文件的职责、相互依赖关系、发布时哪些文件会被打包，以及修改时应该去哪个文件。
 >
 > 工具与命令 API 见 [API 参考](./api-reference.md)，其他 Agent 接入见 [兼容接入说明](./agent-compatibility.md)。
 
@@ -22,7 +22,7 @@ dsh-godot-bridge/
 │   ├── debug-guard.mjs          # 启动参数校验/组装、调试器检测与回溯解析等纯函数
 │   ├── command-spec.json        # 自动生成的 126 条游戏内命令键/action/notes/enums 索引
 │   ├── tools/                   # 14 个 DSH 工具的定义（按 4 个域分组）
-│   ├── lib/                     # 28 个运行时与辅助模块（进程/TCP 桥/诊断/测试计划/输出/技能等）
+│   ├── lib/                     # 29 个运行时与辅助模块（进程/TCP 桥/诊断/测试计划/输出/资源导入探测/技能等）
 │   ├── server/                  # 游戏内服务端领域模块（base.gd + 20 个逐级 extends 的领域基类）
 │   ├── windows/                 # Windows 私有桌面与光标隔离辅助（desktop.ps1 + desktop.cs）
 │   └── skills/                  # 随包发布的上游知识技能 godot-4-development（含 LICENSE 与 references）
@@ -164,7 +164,7 @@ dsh-godot-bridge/
 | `plugin/tools/headless.mjs` | `createHeadlessTools` | `godot_run_headless`、`godot_headless_op`、`godot_validate_script` | 无头一次性子进程调用（注入 `GODOT_BRIDGE_NO_SERVER=1` 和 `--quit-after` 等保护），静态操作白名单校验与单脚本编译校验。 |
 | `plugin/tools/project.mjs` | `createProjectTools` | `godot_project_op` | 7 个工程文件分支的参数白名单校验（`PROJECT_OP_KEYS`）、`project_path` 解析与错误格式化。 |
 
-### 4.4 `plugin/lib/` —— 28 个运行时与辅助模块
+### 4.4 `plugin/lib/` —— 29 个运行时与辅助模块
 
 按职责分六组（全部 ESM）：
 
@@ -177,6 +177,7 @@ dsh-godot-bridge/
 **② 启动、路径、JSON 与数值卫生**
 - `debug-guard.mjs`（位于 `plugin/` 根而非 `lib/`）：启动参数规范化、互斥校验（`movie` vs `movie_path`、`headless` vs `resolution/movie` 等）、argv/env 构造、调试器回溯提取。
 - `project-path.mjs`：把 `.` / `./game` 等相对 `project_path` 统一按 workspace 根解析成绝对路径，并处理相对当前工程目录的资源路径转换。
+- `project-import.mjs`：新项目资源导入探测——`inspectProjectImport` 只读检查项目里是否有可导入资源（图片/SVG/模型/音频/字体/视频）且 `.godot/imported` 缺失或为空，`autoImportResultFields` 把自动导入的轻量摘要（`auto_imported` / `auto_import` / `auto_import_error`）整理为工具回执字段；`runtime.ensureProjectImported` 据此在 headless 运行或启动前自动跑一次 `godot --headless --import`。
 - `workspace-paths.mjs`：路径边界检查 `isWithin` / `inside`（防 `..` 越界）、`portable` 分隔符统一与资源相对路径生成。
 - `json.mjs`：路径规范化 `normalizeAbs`、所有权令牌 `newToken()`（`'dsb'` 前缀）、工具返回值 `normalizeResult`（lossless JSON 清洗并回报 `json_formatted`）。
 - `numbers.mjs`：整数/精度保护（`parseExact` 读取计划文件避免 JSON 数字先四舍五入、`int64` 标记处理、`checkNumbers` 拒绝 `NaN`/`Infinity`）。
@@ -260,8 +261,9 @@ dsh-godot-bridge/
    - `server-contract.test.mjs`：跨 20 个领域模块检查服务端函数/协议契约（使用 `extractFunction` 提取函数体）。
    - `merge-v040.test.mjs`：保障后续合并进来的特性（冻结/快照/UI 操作/clip/紧凑树/性能时间线等）的参数与语义不回归。
    - `fixes-032.test.mjs`：锁定 0.3.2 使用反馈修复——`wait_frames` 别名、batch 整体 `success`/`failed_indices`、断言 `store` 变量与缺失方法/属性诊断、eval 场景改写与单行分号拒绝、`ui` 的 `value` 键、`CPUParticles` 与节点命名/截图提示。
+   - `fixes-033.test.mjs`：锁定 0.3.3 使用反馈修复——`click` 发送完整 press → held motion(`button_mask`) → release 与 `mouse_drag` 的 flush/等待/mask 对齐、`.godot/imported` 探测与 `autoImportResultFields`、`godot_run_headless` / `godot_headless_op` / `godot_validate_script` 自动导入 hook、`godot_screenshot`（单条、批量、缺省路径、`return_image:true` 显式回读）默认落盘只回轻量路径。
 3. **GDScript 测试夹具**（非 `node --test` 直接运行，由对应测试读取内容或交给 Godot 校验）：
-   - `scripts/test/eval_guard.gd`、`scripts/test/signal_arity.gd`（及对应 `.gd.uid`）与 `scripts/test/fixes_032.gd`（0.3.2 实机回归：不启 TCP 直接挂服务端跑 eval/sequence/batch/particles/ui/spawn_node）。
+   - `scripts/test/eval_guard.gd`、`scripts/test/signal_arity.gd`（及对应 `.gd.uid`）与 `scripts/test/fixes_032.gd`（0.3.2 实机回归：不启 TCP 直接挂服务端跑 eval/sequence/batch/particles/ui/spawn_node）、`scripts/test/fixes_033.gd`（0.3.3 实机回归：不启 TCP 挂服务端验证 `click` / `mouse_drag` 的事件序列、按住 motion 触发绘制与右键 mask）。
 
 运行方式：在符合 `engines.node` 的 Node 版本（如 DSH 自带 Node `24.22.3`）下执行 `npm test` 与 `npm run check`。
 

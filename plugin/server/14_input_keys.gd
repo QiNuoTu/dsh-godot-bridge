@@ -1,8 +1,20 @@
 ## 领域模块：input_keys
 extends "13_freeze_frames_signals.gd"
 
+## 把鼠标按键映射到 InputEventMouseMotion.button_mask，click / mouse_drag 共用。
+func _mouse_button_mask_for(button: int) -> int:
+	match button:
+		MOUSE_BUTTON_LEFT:
+			return MOUSE_BUTTON_MASK_LEFT
+		MOUSE_BUTTON_RIGHT:
+			return MOUSE_BUTTON_MASK_RIGHT
+		MOUSE_BUTTON_MIDDLE:
+			return MOUSE_BUTTON_MASK_MIDDLE
+	return 0
+
+
 # --- Click ---
-## @note x/y are viewport pixels. Omit both to pass node_path (a Control clicks its on-screen centre; a Node3D clicks its unprojected global_position) or world_position {x,y,z}; 3D screen coordinates drift with camera/window size, so prefer these over guessing.
+## @note x/y are viewport pixels. Omit both to pass node_path (a Control clicks its on-screen centre; a Node3D clicks its unprojected global_position) or world_position {x,y,z}; 3D screen coordinates drift with camera/window size, so prefer these over guessing. click sends a complete physical-style click across successive frames: press at the point, a held mouse-motion event with button_mask set (so paint/draw tools that react to mouse motion while the button is held see the click), then release; the release is flushed before the response. Use mouse_drag when you need real travel or several motion steps (steps = number of motion events between press and release); click always emits one zero-distance held motion.
 func _cmd_click(params: Dictionary) -> void:
 	var x: float = float(params.get("x", 0))
 	var y: float = float(params.get("y", 0))
@@ -63,16 +75,31 @@ func _cmd_click(params: Dictionary) -> void:
 			return
 
 	var pos: Vector2 = Vector2(x, y)
+	var mask: int = _mouse_button_mask_for(button)
 
-	# Mouse button press
+	# 完整的一次物理点击：press -> 按住状态下的 motion(button_mask) -> release。
+	# 有些编辑器（如瓷砖绘制）只在按住时的鼠标移动事件里落笔，纯 press/release
+	# 看起来就像没点到。补一条零位移的 held motion，与真实鼠标按下时的事件序列一致；
+	# 每一段都 flush，并在 release 后等一帧，确保回包前按下/移动/松开都已送达。
 	var press_event: InputEventMouseButton = InputEventMouseButton.new()
 	press_event.position = pos
 	press_event.global_position = pos
 	press_event.button_index = button as MouseButton
 	press_event.pressed = true
+	press_event.button_mask = mask
 	Input.parse_input_event(press_event)
+	Input.flush_buffered_events()
 
-	# Wait a frame then release
+	await get_tree().process_frame
+
+	var held_motion: InputEventMouseMotion = InputEventMouseMotion.new()
+	held_motion.position = pos
+	held_motion.global_position = pos
+	held_motion.relative = Vector2.ZERO
+	held_motion.button_mask = mask
+	Input.parse_input_event(held_motion)
+	Input.flush_buffered_events()
+
 	await get_tree().process_frame
 
 	var release_event: InputEventMouseButton = InputEventMouseButton.new()
@@ -80,7 +107,11 @@ func _cmd_click(params: Dictionary) -> void:
 	release_event.global_position = pos
 	release_event.button_index = button as MouseButton
 	release_event.pressed = false
+	release_event.button_mask = 0
 	Input.parse_input_event(release_event)
+	Input.flush_buffered_events()
+
+	await get_tree().process_frame
 
 	var payload: Dictionary = {"success": true, "clicked": {"x": x, "y": y, "button": button}}
 	if resolved_from != "":
@@ -512,6 +543,7 @@ func _cmd_mouse_drag(params: Dictionary) -> void:
 
 	var from_pos: Vector2 = Vector2(from_x, from_y)
 	var to_pos: Vector2 = Vector2(to_x, to_y)
+	var mask: int = _mouse_button_mask_for(button)
 
 	# Press at start position
 	var press_event: InputEventMouseButton = InputEventMouseButton.new()
@@ -519,7 +551,11 @@ func _cmd_mouse_drag(params: Dictionary) -> void:
 	press_event.global_position = from_pos
 	press_event.button_index = button as MouseButton
 	press_event.pressed = true
+	press_event.button_mask = mask
 	Input.parse_input_event(press_event)
+	Input.flush_buffered_events()
+
+	await get_tree().process_frame
 
 	# Lerp position over steps frames
 	for i in steps:
@@ -530,8 +566,9 @@ func _cmd_mouse_drag(params: Dictionary) -> void:
 		move_event.position = current_pos
 		move_event.global_position = current_pos
 		move_event.relative = (to_pos - from_pos) / float(steps)
-		move_event.button_mask = MOUSE_BUTTON_MASK_LEFT if button == MOUSE_BUTTON_LEFT else 0
+		move_event.button_mask = mask
 		Input.parse_input_event(move_event)
+		Input.flush_buffered_events()
 
 	# Release at end position
 	var release_event: InputEventMouseButton = InputEventMouseButton.new()
@@ -539,7 +576,11 @@ func _cmd_mouse_drag(params: Dictionary) -> void:
 	release_event.global_position = to_pos
 	release_event.button_index = button as MouseButton
 	release_event.pressed = false
+	release_event.button_mask = 0
 	Input.parse_input_event(release_event)
+	Input.flush_buffered_events()
+
+	await get_tree().process_frame
 
 	_send_response({"success": true, "from": {"x": from_x, "y": from_y}, "to": {"x": to_x, "y": to_y}, "steps": steps})
 

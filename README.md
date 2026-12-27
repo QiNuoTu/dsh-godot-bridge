@@ -2,7 +2,7 @@
 
 # dsh-godot-bridge
 
-[![version](https://img.shields.io/badge/version-0.3.2-58a6ff?style=flat-square)](https://github.com/QiNuoTu/dsh-godot-bridge/releases)
+[![version](https://img.shields.io/badge/version-0.3.3-58a6ff?style=flat-square)](https://github.com/QiNuoTu/dsh-godot-bridge/releases)
 [![DSH](https://img.shields.io/badge/DSH-0.3.0%20~%200.4.0-1f6feb?style=flat-square)](https://github.com/deepseek-ai/deepseek-harness)
 [![Godot](https://img.shields.io/badge/Godot-4.8-478cbf?style=flat-square&logo=godotengine&logoColor=white)](https://godotengine.org)
 [![license](https://img.shields.io/badge/license-MIT-3fb950?style=flat-square)](LICENSE)
@@ -22,7 +22,7 @@ DSH 插件：**Godot 4.x 全栈游戏开发**。让 AI 通过 TCP 交互服务�
 - **[API 文档](docs/api-reference.md)**：插件导出与宿主接口、环境变量、14 个 `godot_*` 工具的完整参数表与说明、126 条游戏内 TCP 命令的键/action/枚举/语义约定、无头静态操作与工程分支白名单（由 `npm run docs:api` 自动生成）。
 - **[文件文档](docs/file-structure.md)**：仓库目录与文件职责、服务端 `base.gd` + 20 个领域模块的继承链与命令归属、npm 打包白名单、生成脚本与测试套件说明。
 
-> 版本线说明：插件版本为 **0.x 系列**——**`0.3.0`** 是 TCP 服务端模块化拆分的正式基线（此前误标为 `3.0.0`），**`0.3.1`** 修复 DSH 0.3 参数 schema 校验导致的插件启用失败并补齐上述三份文档，**`0.3.2`** 修复真实使用反馈（`wait_frames` 别名、batch 整体 `success`、断言报错与 `store` 变量、eval 场景上下文与单行分号、`CPUParticles` 等）。DSH 引擎基线 `>=0.3.0-0 <0.4.0` 与游戏内协议 `protocol: 9` 均保持不变。
+> 版本线说明：插件版本为 **0.x 系列**——**`0.3.0`** 是 TCP 服务端模块化拆分的正式基线（此前误标为 `3.0.0`），**`0.3.1`** 修复 DSH 0.3 参数 schema 校验导致的插件启用失败并补齐上述三份文档，**`0.3.2`** 修复真实使用反馈（`wait_frames` 别名、batch 整体 `success`、断言报错与 `store` 变量、eval 场景上下文与单行分号、`CPUParticles` 等），**`0.3.3`** 继续修复使用反馈（`click` 补齐按住状态的 motion 事件、新建项目自动 `--import`、`godot_screenshot` 默认落盘只回轻量路径）。DSH 引擎基线 `>=0.3.0-0 <0.4.0` 与游戏内协议 `protocol: 9` 均保持不变。
 
 从规划、写代码、搭场景，到调试、截图复核、导出发布，一个插件覆盖整条流程——不是只有一堆远程控制命令。
 
@@ -316,6 +316,18 @@ mcp_interaction_server.gd (137 行：extends、_ready / _process / _physics_proc
 
 验证：`npm test` **237 条全部通过**（新增 `fixes-032.test.mjs` 8 条）；`npm run check` 通过；Godot 4.8.stable `--check-only` 编译整条模块链通过；实机脚本 `scripts/test/fixes_032.gd` 在不启 TCP 的情况下直接挂载服务端，验证 eval 场景改写/单行分号拒绝、`store` 变量断言与缺失方法诊断、`wait_frames` 与 batch 整体失败、`CPUParticles2D/3D`、`ui` 的 `value` 报错与命名提示全部 PASS；顺带修复 `scripts/test/eval_guard.gd` 在 0.3.0 模块化拆分后仍从入口脚本常量表找 `EVAL_DEBUGGER_REFUSAL` 的误报（现从 `server/base.gd` 读取，PASS），`signal_arity.gd` 通过。
 
+### 第十轮：真实使用反馈修复（0.3.3）
+
+`0.3.3` 仍是在 **`0.3.0` 基线**之上的补丁小版本，DSH 基线 `>=0.3.0-0 <0.4.0` 与游戏内协议 **`protocol: 9`** 均保持不变。
+
+| 问题 | 修复 |
+|---|---|
+| `click` 在房间图块编辑器里点了不触发绘制，1 像素 `mouse_drag` 反而正常——纯 press/release 缺少按住状态下的鼠标移动事件 | `click` 改为发送完整的一次物理点击序列：press（带 `button_mask`）→ 按住状态下的零位移 mouse-motion（带 `button_mask`）→ release；每步 `flush_buffered_events()`，并在 release 后等一帧确保松开事件已送达再回包。`mouse_drag` 同样补上 flush 与结束帧等待，两者共用 `_mouse_button_mask_for()` 映射左/右/中键；`click` 的 `@note` 写明与 `mouse_drag` 的差异（需要真实位移或多步移动时用 `mouse_drag`） |
+| 新建独立项目后直接 headless 跑，贴图/模型/音频加载报缺 `.ctex`，必须先手动 `godot_headless_op(import_resources)` | 新增 `plugin/lib/project-import.mjs`：检测项目内是否存在可导入资源且 `.godot/imported` 缺失或为空；`godot_run_headless`、`godot_headless_op` 非导入操作、`godot_validate_script`、`godot_project_op(export)` 以及 `godot_run_project` 启动前都会自动执行一次 `godot --headless --import`，回执带 `auto_imported:true` 与 `auto_import{reason,success,exit_code}`，失败时给 `auto_import_error` 且不吞掉原始运行结果；可用 `auto_import:false` 跳过；空项目/纯脚本项目不会多跑引擎 |
+| `godot_screenshot` 默认把大段 base64 或内联图片塞进结果，长时间调试很快吃满输出预算 | 截图默认改为**落盘只回轻量路径**：未传 `save_path` 时自动写到 `<workspace>/.godot-bridge/shots/shot-<时间戳>.png`（无工作区退回 `user://shots/`），默认 `return_image:false`，回执只带 `{success,path,width,height,format,bytes,return_image:false,disk_only:true}`，不含 `data` 也不附加 image block；`godot_command` 单条与 batch 里的 `screenshot` 同样默认落盘。需要看图时显式传 `return_image:true`（可配 `max_width`/`max_height` 限制上下文），此时才回读文件并附加内联图片；渲染给模型的文本仍会省略 `data` |
+
+验证：`npm test` **250 条全部通过**（新增 `fixes-033.test.mjs` 13 条）；`npm run check` 通过；Godot 4.8.stable 实机脚本 `scripts/test/fixes_033.gd` 验证 `click` 事件序列 `press:1 → paint_motion → release:1`（模拟只在按住移动里落笔的绘制器，绘制计数 1）、1px `mouse_drag` 发送 `press → 2×paint_motion → release`、右键点击不误用左键 mask，全部 PASS；真实新建项目实机验证：导入前 headless 运行失败，自动 `--import` 后 `.godot/imported` 出现且加载 `icon.png` 输出 `TEX_OK=true`、exit 0；`scripts/test/fixes_032.gd` 原有实机回归全部 PASS。
+
 ### 未覆盖
 
 `multiplayer` 的完整双向互通（服务端 ↔ 客户端）、`rpc`、导出分支、XR 与移动端、长时间稳定性（单轮最长约 50 分钟）、编辑器内运行与独立运行的行为差异。
@@ -354,7 +366,7 @@ mcp_interaction_server.gd (137 行：extends、_ready / _process / _physics_proc
 
 ```bash
 npm run check     # 插件契约检查
-npm test          # 回归测试（参数封装 + await_signal + 激活门禁 + 批量命令 + 路径/截图/eval 运行时 + 启动参数/退出报告/序列工具 + 日志诊断/合并 + 输出整形与测试计划 + JSON/校验/工程生成 + 0.3.2 反馈修复，共 237 条）
+npm test          # 回归测试（参数封装 + await_signal + 激活门禁 + 批量命令 + 路径/截图/eval 运行时 + 启动参数/退出报告/序列工具 + 日志诊断/合并 + 输出整形与测试计划 + JSON/校验/工程生成 + 0.3.2/0.3.3 反馈修复，共 250 条）
 npm run docs:params   # 从服务端源码重新生成命令/动作索引
 
 # 需要本机 Godot 的实机回归（信号参数传递；本项目在 4.8 上验证）

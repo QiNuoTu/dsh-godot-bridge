@@ -7,7 +7,7 @@
  */
 
 import { existsSync } from 'node:fs'
-import { basename, dirname, extname, isAbsolute } from 'node:path'
+import { basename, dirname, extname, isAbsolute, join } from 'node:path'
 import { classifyProbe, evalTimeoutResult } from '../debug-guard.mjs'
 import { lookupCommand } from '../lib/command-spec.mjs'
 import { COMMANDS, GODOT_PATH_GUIDANCE, HEADLESS_OPS, PORT } from '../lib/constants.mjs'
@@ -415,6 +415,59 @@ async function executeSingleCommand(rt, command, params, timeoutMs, signal) {
   return decorateResponse(rt, command, params, resp, parseError, timeoutMs, runtimeErrors)
 }
 
+let screenshotCounter = 0
+
+function screenshotStamp() {
+  const d = new Date()
+  const pad = (n, width = 2) => String(n).padStart(width, '0')
+  return `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}-${pad(d.getMilliseconds(), 3)}`
+}
+
+/**
+ * 默认截图落盘路径：工作区下 .godot-bridge/shots/，拿不到工作区时退回 user://shots/。
+ * 服务端会自动创建缺失目录，所以这里不需要提前建文件夹。
+ */
+async function defaultScreenshotPath(rt, exec, params) {
+  const fmt = String((params && params.format) || '').toLowerCase()
+  const ext = (fmt === 'jpg' || fmt === 'jpeg') ? '.jpg' : '.png'
+  screenshotCounter = (screenshotCounter + 1) % 1000
+  const name = 'shot-' + screenshotStamp() + '-' + String(screenshotCounter).padStart(3, '0') + ext
+  let root = null
+  try {
+    if (rt && typeof rt.getWorkspaceRoot === 'function') root = await rt.getWorkspaceRoot(exec)
+  } catch (e) {}
+  if (typeof root === 'string' && root.trim() !== '') {
+    return join(root, '.godot-bridge', 'shots', name).replace(/\\/g, '/')
+  }
+  return 'user://shots/' + name
+}
+
+/** 把“截图默认落盘”的约束补进参数：缺 save_path 自动给一个，return_image 默认 false。 */
+async function applyScreenshotDefaults(rt, params, exec) {
+  const p = { ...(params || {}) }
+  let autoSavePath = false
+  if (typeof p.save_path !== 'string' || p.save_path.trim() === '') {
+    p.save_path = await defaultScreenshotPath(rt, exec, p)
+    autoSavePath = true
+  }
+  if (p.return_image === undefined || p.return_image === null) p.return_image = false
+  return { params: p, autoSavePath }
+}
+
+function finalizeScreenshotResult(resp, p, autoSavePath) {
+  if (!resp || typeof resp !== 'object' || Array.isArray(resp)) return resp
+  if (resp.error || resp.success === false) return resp
+  if (p.return_image !== true) {
+    resp.return_image = false
+    resp.disk_only = true
+    if (!resp.note) {
+      resp.note = 'Saved to disk only: no base64 data and no inline image were returned. Pass return_image:true to attach an inline image block (use max_width/max_height to bound it).'
+    }
+  }
+  if (autoSavePath) resp.auto_save_path = true
+  return resp
+}
+
 async function screenshotSeriesByTime(rt, p, count, savePath, timeoutMs, signal) {
   const ext = extname(savePath).toLowerCase() || '.png'
   const base = savePath.slice(0, savePath.length - ext.length)
@@ -431,7 +484,7 @@ async function screenshotSeriesByTime(rt, p, count, savePath, timeoutMs, signal)
     if (!r || r.error || r.success === false) return r || { error: 'screenshot failed' }
     frames.push({ ...r, index: i, frame: i })
   }
-  const result = { success: true, count: frames.length, frames, layout: 'frames', format: p.format || 'png', return_image: p.return_image !== false }
+  const result = { success: true, count: frames.length, frames, layout: 'frames', format: p.format || 'png', return_image: p.return_image === true }
   if (p.compare && frames.length >= 2) {
     const last = frames[frames.length - 1]
     const compare = await executeSingleCommand(rt, 'screenshot', { save_path: savePath, return_image: false, format: p.format, compare_to: frames[0].resolved_path || frames[0].path, region: p.region, pixel_tolerance: p.pixel_tolerance, width: p.width, height: p.height, max_width: p.max_width, max_height: p.max_height }, timeoutMs, signal)
@@ -440,8 +493,10 @@ async function screenshotSeriesByTime(rt, p, count, savePath, timeoutMs, signal)
   return result
 }
 
-async function executeScreenshotCommand(rt, params, timeoutMs, signal) {
-  const p = { ...(params || {}) }
+async function executeScreenshotCommand(rt, params, timeoutMs, signal, exec) {
+  const prepared = await applyScreenshotDefaults(rt, params, exec)
+  const p = prepared.params
+  const autoSavePath = prepared.autoSavePath
   const countRaw = p.count
   if (countRaw !== undefined && (!Number.isInteger(Number(countRaw)) || Number(countRaw) < 1 || Number(countRaw) > 32)) {
     return { error: 'count must be an integer 1..32' }
@@ -476,7 +531,7 @@ async function executeScreenshotCommand(rt, params, timeoutMs, signal) {
     const format = typeof p.format === 'string' && p.format.length > 0 ? p.format : ((ext.toLowerCase() === '.jpg' || ext.toLowerCase() === '.jpeg') ? 'jpg' : 'png')
     if (p.interval_ms && p.interval_ms > 0) {
       if (p.layout === 'sheet') return { error: 'interval_ms series does not support layout:"sheet"; use interval_frames or step_frames' }
-      return await screenshotSeriesByTime(rt, p, count, savePath, timeoutMs, signal)
+      return finalizeScreenshotResult(await screenshotSeriesByTime(rt, p, count, savePath, timeoutMs, signal), p, autoSavePath)
     }
     const spacingRaw = p.interval_frames === undefined ? 1 : Number(p.interval_frames)
     if (!Number.isInteger(spacingRaw) || spacingRaw < 1 || spacingRaw > 3600) return { error: 'interval_frames must be an integer 1..3600' }
@@ -521,7 +576,7 @@ async function executeScreenshotCommand(rt, params, timeoutMs, signal) {
       count: frames.length,
       frames,
       layout: cs.layout || 'frames',
-      return_image: p.return_image !== false,
+      return_image: p.return_image === true,
       format: cs.format,
       quality: cs.quality,
       ...(cs.sheet ? { sheet: cs.sheet } : {}),
@@ -543,7 +598,7 @@ async function executeScreenshotCommand(rt, params, timeoutMs, signal) {
       result.columns = cs.sheet.columns
       result.rows = cs.sheet.rows
     }
-    return result
+    return finalizeScreenshotResult(result, p, autoSavePath)
   }
 
   // 单帧：直接透传我们的 screenshot 命令（支持 format/quality/region/width/height/scale/probes/compare_to）。
@@ -563,7 +618,8 @@ async function executeScreenshotCommand(rt, params, timeoutMs, signal) {
     const r = await executeSingleCommand(rt, 'wait', { frames: Math.min(3600, Math.floor(delay)) }, timeoutMs, signal)
     if (r && (r.error || r.success === false)) return r
   }
-  return await executeSingleCommand(rt, 'screenshot', single, timeoutMs, signal)
+  const shotResp = await executeSingleCommand(rt, 'screenshot', single, timeoutMs, signal)
+  return finalizeScreenshotResult(shotResp, p, autoSavePath)
 }
 
 async function executeProfileCommand(rt, params, timeoutMs, signal) {
@@ -634,10 +690,10 @@ function makePlanHooks(rt, exec, workspace) {
     },
     command: async (command, params, timeoutMs, signal) => {
       if (command === 'profile' && (params.action === 'sample' || params.action === undefined)) return executeProfileCommand(rt, params, timeoutMs, signal)
-      if (command === 'screenshot') return executeScreenshotCommand(rt, params, timeoutMs, signal)
+      if (command === 'screenshot') return executeScreenshotCommand(rt, params, timeoutMs, signal, exec)
       return executeSingleCommand(rt, command, params, timeoutMs, signal)
     },
-    screenshot: async (params, timeoutMs, signal) => executeScreenshotCommand(rt, params, timeoutMs, signal),
+    screenshot: async (params, timeoutMs, signal) => executeScreenshotCommand(rt, params, timeoutMs, signal, exec),
     validateScript: async (args, signal) => executeValidateScript(rt, args, wrapExec(signal), signal),
   }
 }
@@ -653,7 +709,7 @@ async function executeSingleMode(rt, args, exec) {
   if (command === 'profile' && (params.action === 'sample' || params.action === undefined)) {
     return await executeProfileCommand(rt, params, timeoutMs, exec.signal)
   }
-  if (command === 'screenshot') return await executeScreenshotCommand(rt, params, timeoutMs, exec.signal)
+  if (command === 'screenshot') return await executeScreenshotCommand(rt, params, timeoutMs, exec.signal, exec)
   return await executeSingleCommand(rt, command, params, timeoutMs, exec.signal)
 }
 
@@ -665,6 +721,12 @@ async function executeBatchMode(rt, args, exec) {
   let timeoutMs = Number(args.timeout_ms) > 0 ? Number(args.timeout_ms) : 15000
   for (const item of items) {
     timeoutMs = Math.max(timeoutMs, effectiveTimeout(item.params, timeoutMs), inferCommandTimeout(item.command, item.params))
+  }
+  // 批量里的 screenshot 也按默认落盘处理：否则每一行都会把 base64 塞进同一个回包。
+  for (const item of items) {
+    if (item.command !== 'screenshot') continue
+    const prepared = await applyScreenshotDefaults(rt, item.params, exec)
+    item.params = prepared.params
   }
   const mark = markDebugOutput(rt)
   const resp = await rt.runGameCommand('batch', { commands: items }, timeoutMs, exec.signal)
@@ -724,7 +786,7 @@ export function createInteractionTools(defineTool, rt) {
   return [
     defineTool({
       name: 'godot_command',
-      description: 'Send a command to the running game through its interaction server (auto-starts the derivable project when nothing answers, same as godot_run_project). Returns the game response JSON verbatim; relative project_path values resolve against the workspace root. BATCH: pass commands=[{command, params}, ...] (or command names) to run several commands in ONE tool call and ONE round trip; returns {success, count, failed_count, failed_indices, results:[{command, ...response}, ...]} in order; overall success is false when any row has error or success:false. `wait_frames` is accepted as an alias of `wait` (both take frames). For an unfamiliar command run godot_command_spec first: it gives that command\'s actions and parameter keys, and a misspelled key comes back with warnings plus accepted_keys. eval wraps your snippet in `func _run():` and returns its value - write `return expr` (a bare expression only produces null). In eval GDScript: quote dictionary keys ({"need": 1}, not {need: 1}); do not use `:=` on a Variant (dict.get()/array[i]) - write `var x: Variant = ...` or plain `=`; if/for/while declare block-scoped variables; `$Path`, `self` and bare get_node("...") resolve against current_scene (fallback /root), and absolute get_tree().root.get_node("/root/...") still works; do not put `;` after a single-line if/for/while (`if cond: return a; return b` puts both returns in the if body - split lines or use a ternary). eval runtime errors (including a null result) are scraped from engine stderr and attached as runtime_error(s) with a hint; do not queue_free() a node while its _input/_process callback is running - defer it. click accepts node_path (Control centre or Node3D unprojected position) or world_position instead of guessed 3D screen x/y. key_press `key` is a one-frame tap (auto-released); to hold use `action` + pressed; if a UI handler ignores a key try route:"viewport" or the matching action. await_signal registers a listener and returns a token you poll with await_signal_poll - it does not block. FRAME/TIME CONTROL: pause_game freezes the tree; step_frames advances exact frames deterministically (physics:true for physics ticks); capture_sequence saves exact frame offsets (frames:[0,3,6] or count+every) to save_dir (auto-steps while paused); record_video saves frames as an image sequence + manifest; capture_on_event saves screenshots when a condition expression or node signal fires, then poll capture_on_event_poll; run_sequence executes a scripted test sequence with keys/waits/eval/click/assert/wait_until/capture_frames/check_errors in one call; screenshot supports format:"jpg", quality, region, width/height/scale and return_image:false (disk only); get_scene_tree supports root_path, max_depth, type_filter, name_filter, summary and changes_only; profile samples per-frame performance and exports JSON/CSV (save_path); ui_regions registers/queries/clicks semantic UI regions for custom-drawn HUDs; quit asks the game to exit gracefully (NOTIFICATION_WM_CLOSE_REQUEST cleanup). Never launch Godot via pwsh/bash (signal 11); use godot_run_project, and call godot_stop_project when the development round is finished (it reports exit_report with leaks/errors). OUTPUT CONTROL: detail (compact|summary|verbose), results (batch: all|failures|changes|essential), keep_indices, max_chars (default 65536) and page ({path,limit,offset} then {cursor,offset,limit} to page arrays without re-running commands). TEST PLANS: command:"test" with params {steps|plan_path, parameters, blocks, launch, dry_run, failure_context, save_plan, report_path, artifacts_dir, timeout_ms} runs a Node-side regression plan (steps: command, assert, visual, validate_script, restart) and writes report.json plus artifacts; dry_run validates statically.',
+      description: 'Send a command to the running game through its interaction server (auto-starts the derivable project when nothing answers, same as godot_run_project). Returns the game response JSON verbatim; relative project_path values resolve against the workspace root. BATCH: pass commands=[{command, params}, ...] (or command names) to run several commands in ONE tool call and ONE round trip; returns {success, count, failed_count, failed_indices, results:[{command, ...response}, ...]} in order; overall success is false when any row has error or success:false. `wait_frames` is accepted as an alias of `wait` (both take frames). For an unfamiliar command run godot_command_spec first: it gives that command\'s actions and parameter keys, and a misspelled key comes back with warnings plus accepted_keys. eval wraps your snippet in `func _run():` and returns its value - write `return expr` (a bare expression only produces null). In eval GDScript: quote dictionary keys ({"need": 1}, not {need: 1}); do not use `:=` on a Variant (dict.get()/array[i]) - write `var x: Variant = ...` or plain `=`; if/for/while declare block-scoped variables; `$Path`, `self` and bare get_node("...") resolve against current_scene (fallback /root), and absolute get_tree().root.get_node("/root/...") still works; do not put `;` after a single-line if/for/while (`if cond: return a; return b` puts both returns in the if body - split lines or use a ternary). eval runtime errors (including a null result) are scraped from engine stderr and attached as runtime_error(s) with a hint; do not queue_free() a node while its _input/_process callback is running - defer it. click accepts node_path (Control centre or Node3D unprojected position) or world_position instead of guessed 3D screen x/y; click sends a full press -> held mouse-motion (button_mask set) -> release sequence across frames so motion-based paint/drawing handlers fire, while mouse_drag interpolates press -> steps motions -> release for actual travel. key_press `key` is a one-frame tap (auto-released); to hold use `action` + pressed; if a UI handler ignores a key try route:"viewport" or the matching action. await_signal registers a listener and returns a token you poll with await_signal_poll - it does not block. FRAME/TIME CONTROL: pause_game freezes the tree; step_frames advances exact frames deterministically (physics:true for physics ticks); capture_sequence saves exact frame offsets (frames:[0,3,6] or count+every) to save_dir (auto-steps while paused); record_video saves frames as an image sequence + manifest; capture_on_event saves screenshots when a condition expression or node signal fires, then poll capture_on_event_poll; run_sequence executes a scripted test sequence with keys/waits/eval/click/assert/wait_until/capture_frames/check_errors in one call; screenshot defaults to disk-only output: when save_path is omitted it writes under <workspace>/.godot-bridge/shots/ and returns only lightweight {path,width,height,format,bytes} metadata (no base64, no inline image; return_image:false is the default; batch rows behave the same); pass return_image:true (optionally with max_width/max_height) to attach an inline image, and supports format:"jpg", quality, region, width/height/scale; get_scene_tree supports root_path, max_depth, type_filter, name_filter, summary and changes_only; profile samples per-frame performance and exports JSON/CSV (save_path); ui_regions registers/queries/clicks semantic UI regions for custom-drawn HUDs; quit asks the game to exit gracefully (NOTIFICATION_WM_CLOSE_REQUEST cleanup). Never launch Godot via pwsh/bash (signal 11); use godot_run_project, and call godot_stop_project when the development round is finished (it reports exit_report with leaks/errors). OUTPUT CONTROL: detail (compact|summary|verbose), results (batch: all|failures|changes|essential), keep_indices, max_chars (default 65536) and page ({path,limit,offset} then {cursor,offset,limit} to page arrays without re-running commands). TEST PLANS: command:"test" with params {steps|plan_path, parameters, blocks, launch, dry_run, failure_context, save_plan, report_path, artifacts_dir, timeout_ms} runs a Node-side regression plan (steps: command, assert, visual, validate_script, restart) and writes report.json plus artifacts; dry_run validates statically.',
       properties: {
         command: { type: 'string', enum: COMMANDS, description: 'Command to execute in the game (omit when using commands). command:"test" runs a Node-side test plan (params: steps or plan_path).' },
         params: { type: 'object', additionalProperties: true, description: 'Command parameters as documented for that command (node_path, property, code, x/y, etc.). For command:"test": plan options {steps|plan_path, parameters, blocks, launch, dry_run, failure_context, save_plan, report_path, artifacts_dir, timeout_ms}.' },
@@ -801,19 +863,19 @@ export function createInteractionTools(defineTool, rt) {
 
     defineTool({
       name: 'godot_screenshot',
-      description: 'Capture the game viewport as an image and return it as an inline image block the model can look at (when the host attachment service is available; the JSON also carries an image ref), alongside { success, path, width, height, format }. Pass save_path (absolute OS path or user://) to have the game write the file itself - missing parent directories are created automatically, and errors name the Godot error + hint instead of a bare error 7. Options: format "png" (default) or "jpg"/"jpeg"; quality 1-100; region {x,y,width,height} crops; width/height resize (one side preserves aspect) or scale; max_width/max_height bound the result (aspect preserved); async (default true) writes on worker threads. With save_path and the default return_image:true the saved file is still read back and attached inline; pass return_image:false when you only need the path (e.g. large files) - it keeps files on disk only and skips inline attachment/base64. Multi-frame: count 1-32 with interval_frames/step_frames/delay_frames (or interval_ms for wall-time spacing) saves a series; layout:"sheet" combined with columns builds a contact sheet; compare:true compares first vs last; frames array lists every file. probes:[{x,y}] samples source RGBA8; compare_to compares against an earlier PNG/JPG (pixel_tolerance 0-255; returns changed_pixels/changed_ratio/mean_channel_delta/max_channel_delta). Relative project_path values resolve against the workspace root. If no game is answering, automatically starts the derivable Godot project first.',
+      description: "Capture the game viewport and save it to disk. DEFAULT IS DISK-ONLY: the image is written to a file and the result is lightweight metadata { success, path, resolved_path?, width, height, format, bytes, return_image:false, disk_only:true } - no base64 in the JSON and no inline image block, keeping long debugging runs inside the output budget. If save_path is omitted, a fresh path under <workspace>/.godot-bridge/shots/ is chosen automatically (user://shots/ when no workspace is available); missing parent directories are created automatically, and errors name the Godot error + hint instead of a bare error 7. Pass save_path (absolute OS path or user://) to choose the file. VISUAL INSPECTION IS OPT-IN: pass return_image:true to read the saved file back and attach it as an inline image block the model can look at (when the host attachment service is available; the JSON also carries an image ref) - with return_image:true the saved file is still read back and attached inline. Keep return_image:false (the default) when you only need the path: it keeps files on disk only and skips inline attachment/base64, which is what you want for large files or multi-step runs; pair return_image:true with max_width/max_height to bound context cost. Options: format \"png\" (default) or \"jpg\"/\"jpeg\"; quality 1-100; region {x,y,width,height} crops; width/height resize (one side preserves aspect) or scale; max_width/max_height bound the saved image (aspect preserved, useful with inline images); async (default true) writes on worker threads. Multi-frame: count 1-32 with interval_frames/step_frames/delay_frames (or interval_ms for wall-time spacing) saves a series (always disk-only files); layout:\"sheet\" combined with columns builds a contact sheet; compare:true compares first vs last; frames array lists every file. probes:[{x,y}] samples source RGBA8; compare_to compares against an earlier PNG/JPG (pixel_tolerance 0-255; returns changed_pixels/changed_ratio/mean_channel_delta/max_channel_delta). Relative project_path values resolve against the workspace root. If no game is answering, automatically starts the derivable Godot project first.",
       imageOutput: true,
       properties: {
-        save_path: { type: 'string', description: 'Absolute OS path or a user:// path for the image (e.g. C:/tmp/shots/shot.png). Missing parent directories are created by the game. With multi-frame captures this is the base path; series files are written next to it.' },
+        save_path: { type: 'string', description: 'Absolute OS path or a user:// path for the image (e.g. C:/tmp/shots/shot.png). Optional: when omitted a path under <workspace>/.godot-bridge/shots/ is generated automatically (user://shots/ if no workspace). Missing parent directories are created by the game. With multi-frame captures this is the base path; series files are written next to it.' },
         format: { type: 'string', enum: ['png', 'jpg', 'jpeg'], description: 'Image format. Default png; inferred from save_path extension when given. jpg is much faster/smaller for sequences.' },
         quality: { type: 'number', description: 'JPEG quality 1-100 (default 90; ignored for png).' },
         region: { type: 'object', additionalProperties: true, description: 'Crop rectangle in viewport pixels: {x, y, width, height}.' },
         width: { type: 'number', description: 'Resize captured image to this width (height keeps aspect unless both given).' },
         height: { type: 'number', description: 'Resize captured image to this height.' },
         scale: { type: 'number', description: 'Resize factor, e.g. 0.5 (cannot be combined with width/height).' },
-        max_width: { type: 'number', description: 'Bound the result width (aspect preserved); cannot be combined with width/height/scale.' },
-        max_height: { type: 'number', description: 'Bound the result height (aspect preserved); cannot be combined with width/height/scale.' },
-        return_image: { type: 'boolean', description: 'Default true: with save_path the file is read back and attached inline. false = disk only: return path only, do not read back/attach/return image data (requires save_path; use for large files).' },
+        max_width: { type: 'number', description: 'Bound the saved image width (aspect preserved); cannot be combined with width/height/scale. Useful with return_image:true to bound inline image context cost.' },
+        max_height: { type: 'number', description: 'Bound the saved image height (aspect preserved); cannot be combined with width/height/scale.' },
+        return_image: { type: 'boolean', description: 'Default false = disk only: return path only, do not read back/attach/return image data (best for large files and long debugging runs). true = opt in to visual inspection: read the saved file back and attach an inline image block (pair with max_width/max_height to limit context cost).' },
         async: { type: 'boolean', description: 'Default true: encode/write on a worker thread so the game keeps rendering instead of stalling the main thread.' },
         probes: { type: 'array', items: { type: 'object', additionalProperties: true }, description: 'Read RGBA8 pixels at up to 24 source-viewport points [{x,y},...] before crop/resize; returns probes:[{x,y,rgba:[r,g,b,a]}].' },
         compare_to: { type: 'string', description: 'Prior screenshot path (same size; absolute OS or user://) to diff against; returns comparison {changed_pixels, changed_ratio, mean_channel_delta, max_channel_delta}. With region, a full-viewport reference is cropped to the same rect automatically.' },
@@ -838,9 +900,9 @@ export function createInteractionTools(defineTool, rt) {
         if (args.save_path !== undefined && args.save_path !== null) params.save_path = String(args.save_path)
         if (Array.isArray(params.probes)) params.probes = params.probes.slice(0, 24)
         const timeoutMs = Math.max(20000, inferCommandTimeout('capture_sequence', { frames: Array.from({ length: Number(args.count) || 1 }, (_, i) => (Number(args.step_frames) || 0) + i * (Number(args.interval_frames) || 1)) }), Number(args.count) > 1 ? 30000 : 0)
-        const resp = await executeScreenshotCommand(rt, params, timeoutMs, exec.signal)
+        const resp = await executeScreenshotCommand(rt, params, timeoutMs, exec.signal, exec)
         if (!resp || resp.error || resp.success === false) return resp || { error: 'screenshot failed' }
-        if (args.return_image === false) return resp
+        if (params.return_image !== true) return resp
         if (typeof rt.saveImageAttachment === 'function') {
           const isJpg = resp.format === 'jpg' || params.format === 'jpg' || params.format === 'jpeg' || /\.jpe?g$/i.test(String(resp.path || ''))
           const mediaType = isJpg ? 'image/jpeg' : 'image/png'

@@ -45,10 +45,17 @@ test('godot_screenshot 把 save_path 透传到命令 params', async () => {
   assert.equal(res.success, true)
 })
 
-test('godot_screenshot 不传 save_path 时不塞空键', async () => {
+test('godot_screenshot 不传 save_path 时自动给落盘路径，默认只回轻量路径', async () => {
   const { find, calls } = harness()
-  await find('godot_screenshot').execute({}, { signal: undefined })
-  assert.deepEqual(calls[0].params, {}, '空字符串或未传都不应产生 save_path 键')
+  const res = await find('godot_screenshot').execute({}, { signal: undefined })
+  assert.ok(calls[0].params.save_path.startsWith('user://shots/shot-'), '缺 save_path 时由插件生成默认落盘路径')
+  assert.ok(calls[0].params.save_path.endsWith('.png'))
+  assert.equal(calls[0].params.return_image, false, '默认不内联图片')
+  assert.equal(res.disk_only, true)
+  assert.equal(res.return_image, false)
+  assert.equal(res.auto_save_path, true)
+  assert.equal(res.image, undefined)
+  assert.equal(res.data, undefined)
 })
 
 test('project_path 属于启动参数，不进命令 params', async () => {

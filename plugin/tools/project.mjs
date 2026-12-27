@@ -13,6 +13,7 @@
  * lib/tool-wrapper.mjs 的 defineTool 统一承担。
  */
 
+import { autoImportResultFields } from '../lib/project-import.mjs'
 import { PROJECT_OP_KEYS, PROJECT_OPS } from '../lib/constants.mjs'
 import { GODOT_PATH_GUIDANCE } from '../lib/constants.mjs'
 import {
@@ -449,6 +450,15 @@ export function createProjectTools(defineTool, rt) {
     }
     const gp = await rt.resolveGodotPath(p.godot_path)
     if (!gp) return { error: GODOT_PATH_GUIDANCE }
+    // 未导入的贴图/模型会让导出静默缺资源；有可导入资源但缺 .godot/imported 时先补导入。
+    let importInfo = null
+    if (typeof rt.ensureProjectImported === 'function') {
+      try {
+        importInfo = await rt.ensureProjectImported(gp, projectPath, exec.signal)
+      } catch (e) {
+        importInfo = { performed: true, success: false, reason: 'error', error: String((e && e.message) || e) }
+      }
+    }
     const flag = p.debug ? '--export-debug' : '--export-release'
     const res = await rt.runGodotHeadless(gp, projectPath, [flag, String(p.preset_name), String(p.output_path)], exec.signal)
     if (res.spawnError) return { error: 'export spawn failed: ' + res.spawnError }
@@ -461,6 +471,7 @@ export function createProjectTools(defineTool, rt) {
       exit_code: res.exitCode,
       stdout: res.out,
       stderr: res.err,
+      ...autoImportResultFields(importInfo),
       ...(diagnosis || {}),
     }
   }

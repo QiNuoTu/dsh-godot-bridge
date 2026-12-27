@@ -17,6 +17,7 @@ import {
   serializeGodotValue,
   setSectionKey,
 } from '../lib/godot-format.mjs'
+import { autoImportResultFields } from '../lib/project-import.mjs'
 import { engineWriter, godot, setGodot } from '../lib/state.mjs'
 import { clipText, parseValidateReport } from '../lib/validate-report.mjs'
 
@@ -32,15 +33,26 @@ export function createHeadlessTools(defineTool, rt) {
     return args.project_path || root
   }
 
+  // 自动导入：只在运行时有该能力时触发（旧 mock / 精简运行环境不受影响）。
+  async function autoImport(gp, projectPath, signal) {
+    if (typeof rt.ensureProjectImported !== 'function') return null
+    try {
+      return await rt.ensureProjectImported(gp, projectPath, signal)
+    } catch (e) {
+      return { performed: true, success: false, reason: 'error', error: String((e && e.message) || e) }
+    }
+  }
+
   return [
     defineTool({
       name: 'godot_run_headless',
-      description: 'Run the project, a scene or a test script headlessly as a NON-INTERACTIVE batch: `godot --headless --path <project> [--quit-after N] [--script <script.gd>]`, spawned through the unconfined subprocess service so user:// writes never hit the file sandbox (a shell-launched headless Godot dies with signal 11). Relative project_path values (including ".") resolve against the workspace root before spawning, so res:// scripts are found. IMPORTANT: pass quit_after, or make the script call get_tree().quit() - otherwise a headless scene loops forever and this tool kills it on timeout. Returns stdout, stderr, exit code, and a sandbox-crash diagnosis when applicable.',
+      description: 'Run the project, a scene or a test script headlessly as a NON-INTERACTIVE batch: `godot --headless --path <project> [--quit-after N] [--script <script.gd>]`, spawned through the unconfined subprocess service so user:// writes never hit the file sandbox (a shell-launched headless Godot dies with signal 11). AUTO-IMPORT: on a new project whose .godot/imported is missing or empty but which contains importable assets (PNG/GLB/audio/fonts/...), this automatically runs `godot --headless --path <project> --import` once before the run, so textures load instead of failing with missing .ctex; the reply then carries auto_imported:true and auto_import {reason, success}. Pass auto_import:false to skip that step. Relative project_path values (including ".") resolve against the workspace root before spawning, so res:// scripts are found. IMPORTANT: pass quit_after, or make the script call get_tree().quit() - otherwise a headless scene loops forever and this tool kills it on timeout. Returns stdout, stderr, exit code, and a sandbox-crash diagnosis when applicable.',
       properties: {
         project_path: { type: 'string', description: 'Godot project path (default: current session workspace; relative values resolve against it)' },
         scene: { type: 'string', description: 'Optional scene to run relative to the project, e.g. scenes/main/main_menu.tscn' },
         script: { type: 'string', description: 'Optional GDScript (project-relative; with or without res:// prefix) to run instead of the project, e.g. tests/run_logic.gd. The script must call get_tree().quit() when done.' },
         quit_after: { type: 'number', description: 'Forward `--quit-after N` to Godot: quit after N frames (Godot 4.x). Use this for a bounded main-loop smoke test.' },
+        auto_import: { type: 'boolean', description: 'Default true: when .godot/imported is missing/empty and the project has importable assets, run godot --headless --import first. Set false to skip the automatic import.' },
         timeout_ms: { type: 'number', description: 'How long to wait for the run before killing it (default 30000).' },
         godot_path: { type: 'string', description: 'Godot executable. Default: the godotPath setting, then the godot command on PATH.' },
       },
@@ -50,6 +62,7 @@ export function createHeadlessTools(defineTool, rt) {
         if (!projectPath) return { error: 'project_path is required (workspace root unavailable)' }
         const gp = await rt.resolveGodotPath(args.godot_path)
         if (!gp) return { error: GODOT_PATH_GUIDANCE }
+        const importInfo = args.auto_import === false ? null : await autoImport(gp, projectPath, exec.signal)
         const argv = [gp, '--headless', '--path', projectPath]
         if (args.quit_after && Number(args.quit_after) > 0) argv.push('--quit-after', String(Math.floor(Number(args.quit_after))))
         if (args.scene) argv.push(String(args.scene))
@@ -82,6 +95,7 @@ export function createHeadlessTools(defineTool, rt) {
           argv: argv,
           stdout: res.out,
           stderr: res.err,
+          ...autoImportResultFields(importInfo),
           ...(diagnosis || {}),
         }
         if (res.timedOut) {
@@ -93,7 +107,7 @@ export function createHeadlessTools(defineTool, rt) {
 
     defineTool({
       name: 'godot_headless_op',
-      description: 'Run a headless Godot static operation (no running game needed): spawns `godot --headless --path <project> --script godot_operations.gd <operation> <paramsJson>`. Operations: create_scene, add_node, load_sprite, export_mesh_library, save_scene, get_uid, resave_resources, read_scene (parse a .tscn to JSON), modify_node, remove_node, attach_script, create_resource, manage_resource, manage_scene_signals, manage_theme_resource, manage_scene_structure. Also import_resources: runs `godot --headless --path <project> --import` so new PNG/GLB/audio files get their .import entries and become loadable by load_sprite / create_resource (run it after adding raw assets). Relative project_path values resolve against the workspace root.',
+      description: 'Run a headless Godot static operation (no running game needed): spawns `godot --headless --path <project> --script godot_operations.gd <operation> <paramsJson>`. Operations: create_scene, add_node, load_sprite, export_mesh_library, save_scene, get_uid, resave_resources, read_scene (parse a .tscn to JSON), modify_node, remove_node, attach_script, create_resource, manage_resource, manage_scene_signals, manage_theme_resource, manage_scene_structure. Also import_resources: runs `godot --headless --path <project> --import` so new PNG/GLB/audio files get their .import entries and become loadable by load_sprite / create_resource (run it after adding raw assets). AUTO-IMPORT: any other operation first checks whether .godot/imported is missing/empty while importable assets exist and, if so, runs --import automatically before the operation (reply carries auto_imported:true); pass auto_import:false to skip. Relative project_path values resolve against the workspace root.',
       required: ['operation'],
       properties: {
         operation: { type: 'string', enum: HEADLESS_OPS, description: 'Operation to run' },
@@ -101,6 +115,7 @@ export function createHeadlessTools(defineTool, rt) {
         project_path: { type: 'string', description: 'Godot project path (default: current session workspace; relative values resolve against it)' },
         godot_path: { type: 'string', description: 'Godot executable (default: the godotPath setting, then the godot command on PATH)' },
         ops_script: { type: 'string', description: 'Override path to godot_operations.gd' },
+        auto_import: { type: 'boolean', description: 'Default true: auto-run --import before non-import operations when .godot/imported is missing/empty and the project has importable assets.' },
       },
       timeoutMs: 120000,
       async execute(args, exec) {
@@ -124,6 +139,7 @@ export function createHeadlessTools(defineTool, rt) {
             ...(diagnosis || {}),
           }
         }
+        const importInfo = args.auto_import === false ? null : await autoImport(gp, projectPath, exec.signal)
         const ops = await rt.resolveScriptFile('godot_operations.gd', args.ops_script)
         const res = await rt.runHeadless(gp, projectPath, ops, [String(args.operation), JSON.stringify(args.params || {})], exec.signal)
         if (res.spawnError) return { error: 'headless spawn failed: ' + res.spawnError }
@@ -161,6 +177,7 @@ export function createHeadlessTools(defineTool, rt) {
           exit_code: res.exitCode,
           output: parsed !== null ? parsed : res.out,
           stderr: res.err,
+          ...autoImportResultFields(importInfo),
           ...(importHint ? { hint: importHint } : {}),
           ...(diagnosis || {}),
         }
@@ -176,6 +193,7 @@ export function createHeadlessTools(defineTool, rt) {
         project_path: { type: 'string', description: 'Godot project path (default: current session workspace; relative values resolve against it)' },
         godot_path: { type: 'string', description: 'Godot executable (default: the godotPath setting, then the godot command on PATH)' },
         validate_script: { type: 'string', description: 'Override path to validate_script.gd' },
+        auto_import: { type: 'boolean', description: 'Default true: auto-run --import first when .godot/imported is missing/empty and the project has importable assets.' },
       },
       timeoutMs: 60000,
       async execute(args, exec) {
@@ -185,6 +203,7 @@ export function createHeadlessTools(defineTool, rt) {
         if (!/\.gd$/i.test(scriptPath)) return { error: 'validate_script only checks GDScript (.gd) files' }
         const gp = await rt.resolveGodotPath(args.godot_path)
         if (!gp) return { error: GODOT_PATH_GUIDANCE }
+        const importInfo = args.auto_import === false ? null : await autoImport(gp, projectPath, exec.signal)
         const vs = await rt.resolveScriptFile('validate_script.gd', args.validate_script)
         const res = await rt.runHeadless(gp, projectPath, vs, ['res://' + scriptPath.replace(/^res:\/\//, '')], exec.signal)
         if (res.spawnError) return { error: 'headless spawn failed: ' + res.spawnError }
@@ -205,6 +224,7 @@ export function createHeadlessTools(defineTool, rt) {
           ...report,
           exit_code: exitCode,
           stderr: clipText(res.err),
+          ...autoImportResultFields(importInfo),
           ...(diagnosis || {}),
         }
       },
