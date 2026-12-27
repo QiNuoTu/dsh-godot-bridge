@@ -241,6 +241,7 @@ func _cmd_add_collision(params: Dictionary) -> void:
 
 
 # --- Set Particles ---
+## @note Works on GPUParticles2D/3D and CPUParticles2D/3D. Top-level emitting/amount/lifetime/one_shot/speed_scale/explosiveness/randomness apply to all four. Particle-shape keys (direction, spread, gravity, initial_velocity_min/max, color, scale_min/max) can be passed either inside process_material:{...} or at the top level; on GPUParticles they configure a ParticleProcessMaterial, on CPUParticles the same values are applied to the node's direct properties (scale_min/max map to scale_amount_min/max).
 func _cmd_set_particles(params: Dictionary) -> void:
 	var node_path: String = params.get("node_path", "")
 	if node_path.is_empty():
@@ -252,11 +253,16 @@ func _cmd_set_particles(params: Dictionary) -> void:
 		_send_response({"error": "Node not found: %s" % node_path})
 		return
 
-	if not (node is GPUParticles2D or node is GPUParticles3D):
-		_send_response({"error": "Node is not a GPUParticles node: %s (is %s)" % [node_path, node.get_class()]})
+	var is_gpu: bool = node is GPUParticles2D or node is GPUParticles3D
+	var is_cpu: bool = node is CPUParticles2D or node is CPUParticles3D
+	if not (is_gpu or is_cpu):
+		_send_response({
+			"error": "Node is not a particles node: %s (is %s)" % [node_path, node.get_class()],
+			"hint": "Supported particle classes: GPUParticles2D, GPUParticles3D, CPUParticles2D, CPUParticles3D.",
+		})
 		return
 
-	# Set direct particle properties
+	# Direct particle properties common to GPU and CPU particle nodes.
 	if params.has("emitting"):
 		node.set("emitting", bool(params["emitting"]))
 	if params.has("amount"):
@@ -272,39 +278,89 @@ func _cmd_set_particles(params: Dictionary) -> void:
 	if params.has("randomness"):
 		node.set("randomness", float(params["randomness"]))
 
-	# Configure process material
+	# Particle-shape keys: process_material:{...} is the canonical place, but the
+	# same keys are also accepted at the top level (the generated parameter index
+	# lists them there, so accepting both keeps the documented keys truthful).
+	var mat_params: Dictionary = {}
 	if params.has("process_material"):
-		var mat_params: Dictionary = params["process_material"]
-		var mat: ParticleProcessMaterial = node.get("process_material") as ParticleProcessMaterial
-		if mat == null:
-			mat = ParticleProcessMaterial.new()
-			node.set("process_material", mat)
-		if mat_params.has("direction"):
-			var d: Dictionary = mat_params["direction"]
-			mat.direction = Vector3(float(d.get("x", 0)), float(d.get("y", -1)), float(d.get("z", 0)))
-		if mat_params.has("spread"):
-			mat.spread = float(mat_params["spread"])
-		if mat_params.has("gravity"):
-			var g: Dictionary = mat_params["gravity"]
-			mat.gravity = Vector3(float(g.get("x", 0)), float(g.get("y", -9.8)), float(g.get("z", 0)))
-		if mat_params.has("initial_velocity_min"):
-			mat.initial_velocity_min = float(mat_params["initial_velocity_min"])
-		if mat_params.has("initial_velocity_max"):
-			mat.initial_velocity_max = float(mat_params["initial_velocity_max"])
-		if mat_params.has("color"):
-			var c: Dictionary = mat_params["color"]
-			mat.color = Color(float(c.get("r", 1)), float(c.get("g", 1)), float(c.get("b", 1)), float(c.get("a", 1)))
-		if mat_params.has("scale_min"):
-			mat.scale_min = float(mat_params["scale_min"])
-		if mat_params.has("scale_max"):
-			mat.scale_max = float(mat_params["scale_max"])
+		var raw_pm: Variant = params["process_material"]
+		if not (raw_pm is Dictionary):
+			_send_response({"error": "process_material must be an object"})
+			return
+		mat_params = (raw_pm as Dictionary).duplicate()
+	for top_key in ["direction", "spread", "gravity", "initial_velocity_min", "initial_velocity_max", "color", "scale_min", "scale_max"]:
+		if params.has(top_key):
+			mat_params[top_key] = params[top_key]
 
-	_send_response({
-		"success": true, "node_path": node_path,
-		"emitting": node.get("emitting"), "amount": node.get("amount"),
-		"lifetime": node.get("lifetime"), "one_shot": node.get("one_shot"),
-		"speed_scale": node.get("speed_scale")
-	})
+	if not mat_params.is_empty():
+		if is_gpu:
+			var mat: ParticleProcessMaterial = node.get("process_material") as ParticleProcessMaterial
+			if mat == null:
+				mat = ParticleProcessMaterial.new()
+				node.set("process_material", mat)
+			if mat_params.has("direction"):
+				var d: Dictionary = mat_params["direction"]
+				mat.direction = Vector3(float(d.get("x", 0)), float(d.get("y", -1)), float(d.get("z", 0)))
+			if mat_params.has("spread"):
+				mat.spread = float(mat_params["spread"])
+			if mat_params.has("gravity"):
+				var g: Dictionary = mat_params["gravity"]
+				mat.gravity = Vector3(float(g.get("x", 0)), float(g.get("y", -9.8)), float(g.get("z", 0)))
+			if mat_params.has("initial_velocity_min"):
+				mat.initial_velocity_min = float(mat_params["initial_velocity_min"])
+			if mat_params.has("initial_velocity_max"):
+				mat.initial_velocity_max = float(mat_params["initial_velocity_max"])
+			if mat_params.has("color"):
+				var c: Dictionary = mat_params["color"]
+				mat.color = Color(float(c.get("r", 1)), float(c.get("g", 1)), float(c.get("b", 1)), float(c.get("a", 1)))
+			if mat_params.has("scale_min"):
+				mat.scale_min = float(mat_params["scale_min"])
+			if mat_params.has("scale_max"):
+				mat.scale_max = float(mat_params["scale_max"])
+		else:
+			var cpu_2d: bool = node is CPUParticles2D
+			if mat_params.has("direction"):
+				var d2: Dictionary = mat_params["direction"]
+				if cpu_2d:
+					node.set("direction", Vector2(float(d2.get("x", 0)), float(d2.get("y", -1))))
+				else:
+					node.set("direction", Vector3(float(d2.get("x", 0)), float(d2.get("y", -1)), float(d2.get("z", 0))))
+			if mat_params.has("spread"):
+				node.set("spread", float(mat_params["spread"]))
+			if mat_params.has("gravity"):
+				var g2: Dictionary = mat_params["gravity"]
+				if cpu_2d:
+					node.set("gravity", Vector2(float(g2.get("x", 0)), float(g2.get("y", 9.8))))
+				else:
+					node.set("gravity", Vector3(float(g2.get("x", 0)), float(g2.get("y", -9.8)), float(g2.get("z", 0))))
+			if mat_params.has("initial_velocity_min"):
+				node.set("initial_velocity_min", float(mat_params["initial_velocity_min"]))
+			if mat_params.has("initial_velocity_max"):
+				node.set("initial_velocity_max", float(mat_params["initial_velocity_max"]))
+			if mat_params.has("color"):
+				var c2: Dictionary = mat_params["color"]
+				node.set("color", Color(float(c2.get("r", 1)), float(c2.get("g", 1)), float(c2.get("b", 1)), float(c2.get("a", 1))))
+			if mat_params.has("scale_min"):
+				node.set("scale_amount_min", float(mat_params["scale_min"]))
+			if mat_params.has("scale_max"):
+				node.set("scale_amount_max", float(mat_params["scale_max"]))
+
+	var payload: Dictionary = {
+		"success": true,
+		"node_path": node_path,
+		"class": node.get_class(),
+		"particles": "gpu" if is_gpu else "cpu",
+		"emitting": node.get("emitting"),
+		"amount": node.get("amount"),
+		"lifetime": node.get("lifetime"),
+		"one_shot": node.get("one_shot"),
+		"speed_scale": node.get("speed_scale"),
+	}
+	if node.get("direction") != null:
+		payload["direction"] = _variant_to_json(node.get("direction"))
+	if node.get("gravity") != null:
+		payload["gravity"] = _variant_to_json(node.get("gravity"))
+	_send_response(payload)
 
 
 # --- Physics Body ---

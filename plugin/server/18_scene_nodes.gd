@@ -224,8 +224,9 @@ func _cmd_pause(params: Dictionary) -> void:
 
 
 # --- Wait N Frames ---
+## @note Wait N frames. `wait` accepts frames (or wait_frames); the command name `wait_frames` is an alias for `wait`, matching the run_sequence step name. frame_type:"physics" or physics:true waits physics frames instead of render frames.
 func _cmd_wait(params: Dictionary) -> void:
-	var frames: int = int(params.get("frames", 1))
+	var frames: int = int(params.get("frames", params.get("wait_frames", 1)))
 	var frame_type: String = str(params.get("frame_type", "render")).to_lower()
 	var use_physics: bool = frame_type == "physics" or bool(params.get("physics", false))
 	for i in frames:
@@ -308,6 +309,7 @@ func _cmd_reparent_node(params: Dictionary) -> void:
 
 
 # --- Spawn Node ---
+## @note Pass `name` for any node you will address later: omitting it lets Godot assign an auto-generated name (e.g. @CanvasLayer@11) that makes later node_path values long and brittle. `type` must be a Node class; `properties` is validated against the class's property list.
 func _cmd_spawn_node(params: Dictionary) -> void:
 	var type_name: String = params.get("type", "")
 	var node_name: String = params.get("name", "")
@@ -373,7 +375,10 @@ func _cmd_spawn_node(params: Dictionary) -> void:
 			instance.set(prop_name, value)
 
 	parent.add_child(instance)
-	_send_response({"success": true, "name": instance.name, "type": type_name, "path": str(instance.get_path())})
+	var spawn_resp: Dictionary = {"success": true, "name": instance.name, "type": type_name, "path": str(instance.get_path())}
+	if node_name.is_empty():
+		spawn_resp["note"] = "No `name` was passed, so Godot assigned an auto-generated name (%s). Pass `name` to keep the node_path short and stable; for Controls, `ui` can also locate buttons by text." % str(instance.name)
+	_send_response(spawn_resp)
 
 
 # --- Manage Group ---

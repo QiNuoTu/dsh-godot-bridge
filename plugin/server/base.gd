@@ -24,7 +24,7 @@ const CAPTURE_MAX_PENDING: int = 12
 const EVAL_MAX_SLOTS: int = 96
 
 
-const EVAL_HEADER: String = "extends Node\n\nfunc execute():\n\tvar __result = null\n\t__result = await _run()\n\treturn __result\n\nfunc _run():\n"
+const EVAL_HEADER: String = "extends Node\n\nvar __eval_scene: Node = null\n\nfunc execute():\n\tvar __result = null\n\t__result = await _run()\n\treturn __result\n\nfunc _run():\n"
 
 
 const FREEZE_MODES: Array = ["inherit", "pausable", "when_paused", "always", "disabled"]
@@ -226,8 +226,9 @@ const PARAM_SETS: Dictionary = {
 	"ui_tree": ["action", "column", "node_path", "text"],
 	"video": ["action", "autoplay", "loop", "name", "node_path", "parent_path", "position", "video_path", "volume"],
 	"viewport": ["action", "height", "msaa", "name", "node_path", "parent_path", "transparent_bg", "width"],
-	"wait": ["frame_type", "frames", "physics"],
+	"wait": ["frame_type", "frames", "physics", "wait_frames"],
 	"wait_for": ["exists", "frame_type", "freeze", "max", "min", "node_path", "op", "path", "pause_on_match", "property", "relative_tolerance", "stable_frames", "timeout_ms", "token", "tolerance", "value"],
+	"wait_frames": ["frame_type", "frames", "physics", "wait_frames"],
 	"websocket": ["action", "message", "timeout", "url"],
 	"window": ["action", "borderless", "fullscreen", "height", "position", "title", "vsync", "width"],
 	"world_settings": ["action", "gravity", "physics_fps"],

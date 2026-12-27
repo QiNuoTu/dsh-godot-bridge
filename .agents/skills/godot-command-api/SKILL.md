@@ -17,19 +17,20 @@ whenToUse: 调用 godot_command 前后；遇到命令无响应、参数被忽略
 1. 先查 `references/parameters.md` 找到命令，确认**服务端实际读取的键名**（或调 `godot_command_spec`，支持 `commands=[...]` 一次查多条）。
 2. 按「参数类型约定」组装值，不要凭直觉传字符串。
 3. 发出后用返回值判断：`{"error": ...}` 是明确失败；`{"success": true, "result": null}` 要当作可疑。
-4. 成组动作（`eval` → `key_press` → `wait` → `click`）用 `godot_command({commands: [{command, params}, ...]})` 一次发完：顺序执行、一次往返，返回 `{success, count, results: [{command, ...response}]}`。单个条目出错不会中断后续条目，逐条看 `results[i].error`。
+4. 成组动作（`eval` → `key_press` → `wait` → `click`）用 `godot_command({commands: [{command, params}, ...]})` 一次发完：顺序执行、一次往返，返回 `{success, count, failed_count, failed_indices, results: [{command, ...response}]}`。单个条目出错不会中断后续条目，但只要有任意一行带 `error` 或 `success:false`，顶层 `success` 就是 `false`，并给出 `failed_indices`。`wait_frames` 是 `wait` 的命令别名（批量里两者都可用，`wait` 也接受 `wait_frames` 参数）。
 
 拼错参数键时回执会给 `warnings` 和该命令实际接受的 `accepted_keys`；节点属性写错时给 `available_properties`，shader uniform 写错给 `available_parameters`，按键名写错给 `available_keys`——直接看列表，不要靠猜或靠 `_cmd_*` 源码。
 
 ## eval 的写法边界
 
-`eval` 把片段包进 `func _run():`，运行在一个游离的 Node 里：
+`eval` 把片段包进 `func _run():`，运行在服务桥的子 Node 里；`$Path`、`self` 和裸 `get_node("...")` 会自动改写到 `current_scene`（没有当前场景时退回 `/root`），绝对路径 `get_tree().root.get_node("/root/...")` 仍然可用：
 
 - 取返回值必须写 `return expr`；裸表达式只得到 `null`。
 - 字典字面量的键必须加引号：`return {"need": GameState.get_need()}`；写 `{need: ...}` 会报 `Identifier "need" not declared`。
 - 不要对 Variant 用 `:=`（`dict.get("k")`、`array[i]`）：写 `var x: Variant = ...` 或普通 `var x = ...`。
 - `if` / `for` / `while` 里声明的变量是块作用域，块外不可见；需要后续使用时在块外先声明。
-- `$NodePath` 与 `self` 指向的是游离 Node，不是你的场景；用 `get_tree().root.get_node("/root/...")` 或 `get_tree().current_scene.get_node(...)`。
+- `$NodePath` 与 `self` 现在指向当前场景（`current_scene`，回退 `/root`）；自动加载单例仍写 `get_tree().root.get_node("/root/X")`。
+- 单行复合语句里不要用 `;`：`if cond: return "none"; return x` 在 GDScript 里会把两个 `return` 都算进 if 体，条件不成立时静默返回 `null`。现在 eval 会直接报 `single_line_compound` 并指到行号；拆成多行，或写三元表达式 `return "none" if cond else x`（`else` / `for` / `while` 同理）。
 - 运行时错误不会抛进 eval：返回值是 `null`，插件会把本次命令产生的 `SCRIPT ERROR` 抓进回执的 `runtime_error` / `runtime_errors`（完整回溯仍在 `godot_get_debug_output`）。编译失败时回执带 `parse_error`（Godot 原话）、`error_line_in_your_code`，命中常见坑时还有 `eval_fix`。
 - 调试态不要在节点正在执行 `_input` / `_process` 时 `queue_free()` 它，否则后续访问容易触发 `previously freed`；用 `call_deferred("queue_free")`，或等回调返回后再释放。回执遇到这类 freed 错误会直接给出这条建议。
 - `project_path` 可以传相对路径（`.` / `./game` / `neon_shaker`）：所有工具都按 workspace 根解析成绝对路径，不再把 `.` 原样交给 Godot。
@@ -39,8 +40,8 @@ whenToUse: 调用 godot_command 前后；遇到命令无响应、参数被忽略
 ## 0.3.0 新增命令（参数细节查 `references/parameters.md` 或 `godot_command_spec`）
 
 - **逐帧控制**：`pause_game` 冻结/恢复；`step_frames` 精确推进；`capture_sequence` 在指定帧偏移（`frames` 或 `count`+`every`）落盘；`record_video` 录逐帧图片序列 + manifest；`capture_on_event`（条件表达式或节点信号触发，`post_frames` / `max_captures` / `cooldown_frames` / 超时）返回 `token`，用 `capture_on_event_poll` 轮询或 `cancel:true` 取消。暂停态下这些捕获会自动逐帧步进。
-- **自动化测试**：`run_sequence` 的 `steps` 支持 `key` / `key_hold` / `key_release` / `action` / `wait_frames` / `wait_physics_frames` / `wait_ms` / `wait_seconds` / `wait_until` / `eval`+`store` / `click` / `assert` / `capture` / `capture_frames` / `check_errors`；断言在 `current_scene` 上求值（自动加载用 `get_node("/root/X").prop` 或 `base_path`）。插件工具 `godot_run_sequence` 还会抓取本次命令新增的 SCRIPT ERROR/ERROR 执行 `check_errors`，默认附带最后一张截图。
-- **截图**：`screenshot` 新增 `format`（png/jpg）/`quality`/`region`/`width`/`height`/`scale`/`return_image:false`（只落盘不回图）/`async`（默认 true，worker 线程编码）。
+- **自动化测试**：`run_sequence` 的 `steps` 支持 `key` / `key_hold` / `key_release` / `action` / `wait_frames` / `wait_physics_frames` / `wait_ms` / `wait_seconds` / `wait_until` / `eval`+`store` / `click` / `assert` / `capture` / `capture_frames` / `check_errors`；断言在 `current_scene` 上求值（自动加载用 `get_node("/root/X").prop` 或 `base_path`）。前面 `eval` 的 `store` 变量（合法标识符名）可以直接按名字写进后面的 `assert` / `wait_until` 表达式（例如 `{"assert": "hp > 0"}`）；断言调用不存在的函数/属性时，报错会明确写 `method not found` / `property not found`，并附 `available_methods` / `available_properties`。插件工具 `godot_run_sequence` 还会抓取本次命令新增的 SCRIPT ERROR/ERROR 执行 `check_errors`，默认附带最后一张截图。
+- **截图**：`screenshot` 新增 `format`（png/jpg）/`quality`/`region`/`width`/`height`/`scale`/`return_image:false`（只落盘不回图）/`async`（默认 true，worker 线程编码）。带 `save_path` 且 `return_image` 为默认 `true` 时，保存后仍会回读文件做内联显示；大文件或只想拿路径时请同时传 `save_path` + `return_image:false`。
 - **场景树**：`get_scene_tree` 支持 `root_path` / `max_depth` / `type_filter`（`is_class`，含子类）/ `name_filter`（子串或 `*`/`?`）/ `summary` / `changes_only`（与上次同 `root_path` 的增量 diff）。
 - **性能**：`profile` 的 action 为 `start` / `stop` / `status` / `reset`；`stop` 可给 `save_path` 导出 `.json` 或 `.csv`（全量逐帧序列），`include_series:true` 把序列一并回传。
 - **UI 语义区域**：`ui_regions`（register / update / unregister / clear / list / get / click）。`click` 默认在区域中心注入真实鼠标点击，`mode:"invoke"` 调用 `method` 或发 `signal_name`；游戏侧也可直接调用 `get_node("/root/McpInteractionServer").register_ui_region({...})` 动态更新。
@@ -51,13 +52,15 @@ whenToUse: 调用 godot_command 前后；遇到命令无响应、参数被忽略
 
 - **冻结与条件等待**：`pause_game` 支持 `action:"inspect"`（列出暂停时仍在运行的 ALWAYS/WHEN_PAUSED 节点，可带 `watch`）、`action:"freeze"`（在 `root_path`/`node_paths` 内临时屏蔽这些节点，`particles`/`tweens` 可选）、`action:"thaw"`、`action:"resume"`；`step_frames` 在冻结态下精确推进并报告 `interrupted`/`pause_after`。`await_signal` 支持 `pause_on_emit:true` + `freeze:{...}`；`wait_for` 支持节点存在性、属性比较（`eq/ne/gt/gte/lt/lte/between/contains/changed/approx`、`path`、`stable_frames`、`timeout_ms`、`pause_on_match`/`freeze`）或 await_signal token。
 - **状态快照**：`state` 的 `save`/`diff`/`restore`/`list`/`drop`，按 `watch:[{node_path, property}]` 保存最多 24 个显式属性（仅同一场景实例；不保护物理/RNG/文件）。
-- **标准 UI 操作**：`ui` 的 `list`/`click`/`set_text`/`set_value`/`toggle`/`select`，按文字/名称/类型/路径定位，点击前校验 hover；自绘 HUD 用 `action:"click"` + `uv:{x,y}`（无其他选择器）。
+- **标准 UI 操作**：`ui` 的 `list`/`click`/`set_text`/`set_value`/`toggle`/`select`，按文字/名称/类型/路径定位，点击前校验 hover；自绘 HUD 用 `action:"click"` + `uv:{x,y}`（无其他选择器）。**`set_text` / `set_value` / `toggle` / `select` 的输入键是 `value` 而不是 `text`**（`text` 只是用来选控件的过滤器）——例如 `{"action":"set_text","text":"NameBox","value":"Hero"}`。
 - **组合输入**：`key_press` 的 `keys`/`actions`/`look`/`look_space`/`hold_frames`/`step`/`frame_type`；不能与 `pressed`/`route` 混用。
 - **事件短片**：`clip` 的 `arm`/`trigger`/`status`/`save`/`cancel`，`save` 生成静音 MJPEG `.avi`（需要渲染模式；不覆盖已有文件）。
 - **截图对比/探针**：`screenshot` 的 `probes`、`compare_to`、`pixel_tolerance`；`capture_sequence` 的 `layout:"sheet"`/`columns`/`compare`/`pixel_tolerance`。
 - **场景树紧凑模式**：`get_scene_tree` 的 `format`/`properties`/`group`/`path`/`limit`/`offset`/`snapshot`/`compare_to`/`diff_limit`/`name`/`type`（与旧嵌套树参数互不影响）。
 - **性能时间线**：`profile` 的 `mark`/`events`/`snapshot`/`compare_to`/`threshold_ms`/`top`。
 - **序列复用**：`run_sequence` 步骤支持 `{"command": "...", "params": {...}}`（禁止嵌套 `batch`/`run_sequence`）。
+- **粒子**：`set_particles` 同时支持 `GPUParticles2D/3D` 与 `CPUParticles2D/3D`（CPU 粒子把同样的 `process_material` 键/顶层键写到节点自身属性，`scale_min/max` 映射到 `scale_amount_min/max`）。
+- **节点命名**：`spawn_node` 不给 `name` 时 Godot 会生成 `@CanvasLayer@11` 这类名字，后续 `node_path` 又长又脆；关键节点请显式命名，标准 Control 优先用 `ui` 按文字点击。
 - **eval**：纯空格缩进会自动归一化成 tab，真正混用 tab+空格才报错；编译槽复用（最多 96 个）。注意 eval 里连接的 lambda 在 eval Node 被释放后仍可能触发：不要在 lambda 里调用 `get_tree()` 或依赖 `self`，先把 `get_tree().current_scene` 存进局部变量。
 - **日志摘要**：`godot_get_debug_output(format:"summary")` 返回 `counts` + 去重合并的 `issues`（含文件/行号/截断栈），支持 `severity`/`limit`/`stack_depth`/`offset` 与 `scope:"all"`。
 
@@ -127,12 +130,13 @@ whenToUse: 调用 godot_command 前后；遇到命令无响应、参数被忽略
 如果 arity 不足会**静默不触发**（Godot 在 emit 期按参数个数匹配），表现为
 poll 永远 pending。回归脚本 `scripts/test/signal_arity.gd` 覆盖了这个形态。
 
-**`eval` 运行在一个游离的 Node 里，不是你的场景节点。** `$Player.name`、`self` 都不成立，
-会静默得到 `null`（现在 null 会带一条 `note` 提示）。正确写法：
+**`eval` 的 `$Path` / `self` 现在解析到当前场景。** eval 代码仍包在服务桥旁的一个辅助 Node 里，但 `$Player.name`、`self`、裸 `get_node("Player")` 会自动改写到 `current_scene`（无当前场景时退回 `/root`）；绝对写法同样有效：
 
 ```gdscript
 get_tree().root.get_node("/root/Main/Player").name
 ```
+
+单行 `if cond: return "a"; return b` 仍是 GDScript 语法坑（两个 `return` 都属于 if 体），现在会在编译前直接报错并提示拆行或用三元表达式。
 
 **输入注入的盲区。**
 

@@ -4,7 +4,7 @@
 >
 > 目标：让你在不破坏用户工程、不抢占连接、不杀错进程、不绕过宿主沙盒的前提下，稳定驱动 Godot 4.x。
 >
-> 版本与协议基准：插件 **`0.3.x`**（`0.3.0` 为模块化基线，`0.3.1` 修复参数 schema 兼容性） · 游戏内桥协议 **`protocol: 9`** · DSH 基线 **`>=0.3.0-0 <0.4.0`**。
+> 版本与协议基准：插件 **`0.3.x`**（`0.3.0` 为模块化基线，`0.3.1` 修复参数 schema 兼容性，`0.3.2` 修复使用反馈并新增 `wait_frames` 别名） · 游戏内桥协议 **`protocol: 9`** · DSH 基线 **`>=0.3.0-0 <0.4.0`**。
 
 - 完整工具与命令参数表见 [API 参考](./api-reference.md)，仓库文件职责见 [文件文档](./file-structure.md)。
 - 本文按接入路径分四章：**A. 在 DSH 中通过 `godot_*` 工具使用**（最省心） → **B. 外部 Agent 直连游戏内 TCP 桥（不经 DSH）** → **C. 在 DSH 内与其他插件/agent 并存互操作** → **D. 协议字段、类型编码与排错手册**。任何接入方式都建议先读第 D 章的“铁律”。
@@ -88,7 +88,7 @@ For agents that prefer English instructions, this block summarizes the non-negot
 | | `godot_run_project` | 启动/复用/接管 Godot 实例（非侵入 `launch.gd`），支持窗口/分辨率/录像 `movie`/`user_data` 隔离等 27 个参数 |
 | | `godot_stop_project` | 优雅停止**插件受管**实例并返回 `exit_report`；拒绝杀 `external`/编辑器实例 |
 | | `godot_get_debug_output` | 增量或全量读 stdout/stderr，`format:"summary"` 返回去重分组的错误诊断 |
-| 运行时交互 | `godot_command` | 万能命令通道（125 个游戏内命令 + `command:"test"` 测试计划 + 批量/分页/截断整形） |
+| 运行时交互 | `godot_command` | 万能命令通道（126 个游戏内命令 + `command:"test"` 测试计划 + 批量/分页/截断整形） |
 | | `godot_command_spec` | 静态查命令合法键、`action` 分支与枚举，支持 `commands=[...]`（最多 12 个）一次查 |
 | | `godot_screenshot` | 截图落盘 + 内联图片回传，支持 `save_path`/`region`/`scale`/`probes`/`compare_to`/多帧 |
 | | `godot_run_sequence` | 一次调用跑带断言、抓帧、错误检查（`check_errors`）的步骤序列 |
@@ -405,6 +405,6 @@ if bridge and bridge.has_method("register_ui_region"):
 
 以下文件不依赖 `@deepseek-ai/*`，其他 Agent 的 Node 脚本可以直接 `import` 复用，避免手抄列表：
 
-- `plugin/lib/constants.mjs`：`PORT`、`COMMANDS`（注意：`COMMANDS` 是 `godot_command` 工具白名单，包含 `test`、不含内部 `get_instance_info` 等差异；查全量 125 条请以 `plugin/command-spec.json` 或 TCP 服务端 `_dispatch_command` 为准）、`HEADLESS_OPS`、`PROJECT_OPS`、`PROJECT_OP_KEYS`、`GODOT_KEYCODES`、`SKILL`、`PROMPT_SECTIONS`、`BRIDGE`（一次性子进程 TCP 桥脚本，适合没有长连接的极简场景）。
-- `plugin/command-spec.json`：完整的 125 条命令 `keys` / `actions`（每个 action 对应的键数组）/ `notes`（`## @note` 语义约定）/ `enums`（枚举值表），以及顶层 `enums`。可直接读 JSON 做本地参数预检或代码补全。
+- `plugin/lib/constants.mjs`：`PORT`、`COMMANDS`（注意：`COMMANDS` 是 `godot_command` 工具白名单，包含 `test`、不含内部 `get_instance_info` 等差异；查全量 126 条请以 `plugin/command-spec.json` 或 TCP 服务端 `_dispatch_command` 为准）、`HEADLESS_OPS`、`PROJECT_OPS`、`PROJECT_OP_KEYS`、`GODOT_KEYCODES`、`SKILL`、`PROMPT_SECTIONS`、`BRIDGE`（一次性子进程 TCP 桥脚本，适合没有长连接的极简场景）。
+- `plugin/command-spec.json`：完整的 126 条命令 `keys` / `actions`（每个 action 对应的键数组）/ `notes`（`## @note` 语义约定）/ `enums`（枚举值表），以及顶层 `enums`。可直接读 JSON 做本地参数预检或代码补全。
 - `plugin/debug-guard.mjs`：`normalizeLaunchOptions`（启动参数校验与默认值）、`buildLauncherArgv`、`launchEnv`、`normalizeMovie` 等纯函数（同样只依赖 Node 内置模块）。

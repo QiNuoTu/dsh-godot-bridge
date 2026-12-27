@@ -32,7 +32,13 @@ func _init() -> void:
 	if server.is_local_debugger([], "0"):
 		failures += 1
 		push_error("eval_guard: GODOT_BRIDGE_DEBUGGER=0 must not enable the guard")
+	# 0.3.0 拆分后常量在 server/base.gd，GDScript 的 constant map 不继承；
+	# 先看入口脚本自身，再看根类 base.gd。
 	var constants: Dictionary = server.get_script_constant_map()
+	if not constants.has("EVAL_DEBUGGER_REFUSAL"):
+		var base_script = load("res://plugin/server/base.gd")
+		if base_script != null:
+			constants = base_script.get_script_constant_map()
 	if not constants.has("EVAL_DEBUGGER_REFUSAL"):
 		failures += 1
 		push_error("eval_guard: EVAL_DEBUGGER_REFUSAL is missing")

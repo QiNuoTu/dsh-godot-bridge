@@ -2,7 +2,7 @@
 
 # dsh-godot-bridge
 
-[![version](https://img.shields.io/badge/version-0.3.1-58a6ff?style=flat-square)](https://github.com/QiNuoTu/dsh-godot-bridge/releases)
+[![version](https://img.shields.io/badge/version-0.3.2-58a6ff?style=flat-square)](https://github.com/QiNuoTu/dsh-godot-bridge/releases)
 [![DSH](https://img.shields.io/badge/DSH-0.3.0%20~%200.4.0-1f6feb?style=flat-square)](https://github.com/deepseek-ai/deepseek-harness)
 [![Godot](https://img.shields.io/badge/Godot-4.8-478cbf?style=flat-square&logo=godotengine&logoColor=white)](https://godotengine.org)
 [![license](https://img.shields.io/badge/license-MIT-3fb950?style=flat-square)](LICENSE)
@@ -19,10 +19,10 @@ DSH 插件：**Godot 4.x 全栈游戏开发**。让 AI 通过 TCP 交互服务�
 ### 文档与版本线
 
 - **[给其他 AI / Agent 的兼容接入说明](docs/agent-compatibility.md)**：面向其他 AI / Agent（Codex、Claude Code、Python/Node 脚本、其他 DSH 插件）的接入契约——DSH 技能门禁、非侵入 `launch.gd` 外部启动、TCP 换行 JSON 协议（protocol 9）、单客户端/单在途并发规则、端口接管与进程所有权、Variant 与 64 位整数编码、排错手册，附 Python 与 Node 客户端示例。
-- **[API 文档](docs/api-reference.md)**：插件导出与宿主接口、环境变量、14 个 `godot_*` 工具的完整参数表与说明、125 条游戏内 TCP 命令的键/action/枚举/语义约定、无头静态操作与工程分支白名单（由 `npm run docs:api` 自动生成）。
+- **[API 文档](docs/api-reference.md)**：插件导出与宿主接口、环境变量、14 个 `godot_*` 工具的完整参数表与说明、126 条游戏内 TCP 命令的键/action/枚举/语义约定、无头静态操作与工程分支白名单（由 `npm run docs:api` 自动生成）。
 - **[文件文档](docs/file-structure.md)**：仓库目录与文件职责、服务端 `base.gd` + 20 个领域模块的继承链与命令归属、npm 打包白名单、生成脚本与测试套件说明。
 
-> 版本线说明：插件版本为 **0.x 系列**——**`0.3.0`** 是 TCP 服务端模块化拆分的正式基线（此前误标为 `3.0.0`），**`0.3.1`** 是补丁版（修复 DSH 0.3 参数 schema 校验导致的插件启用失败，并补齐上述三份文档）。DSH 引擎基线 `>=0.3.0-0 <0.4.0` 与游戏内协议 `protocol: 9` 均保持不变。
+> 版本线说明：插件版本为 **0.x 系列**——**`0.3.0`** 是 TCP 服务端模块化拆分的正式基线（此前误标为 `3.0.0`），**`0.3.1`** 修复 DSH 0.3 参数 schema 校验导致的插件启用失败并补齐上述三份文档，**`0.3.2`** 修复真实使用反馈（`wait_frames` 别名、batch 整体 `success`、断言报错与 `store` 变量、eval 场景上下文与单行分号、`CPUParticles` 等）。DSH 引擎基线 `>=0.3.0-0 <0.4.0` 与游戏内协议 `protocol: 9` 均保持不变。
 
 从规划、写代码、搭场景，到调试、截图复核、导出发布，一个插件覆盖整条流程——不是只有一堆远程控制命令。
 
@@ -142,7 +142,7 @@ dsh plugin --profile web add github:QiNuoTu/dsh-godot-bridge
 
 ### 覆盖范围
 
-命令总量 124 条可调用游戏命令（61 条带 action 分支 + 63 条直连；服务端索引共 125 条，另含内部 `get_instance_info`；此外 `godot_command` 还提供 Node 侧 `command:"test"` 测试计划模式），按域验证：
+命令总量 125 条可调用游戏命令（61 条带 action 分支 + 64 条直连；服务端索引共 126 条，另含内部 `get_instance_info`；此外 `godot_command` 还提供 Node 侧 `command:"test"` 测试计划模式），按域验证：
 
 **2D**：场景树 / UI / 性能查询、键盘与鼠标注入、触屏、属性读写、方法调用、`eval`、场景实例化与切换、物理帧步进、信号、组与类搜索。
 
@@ -297,6 +297,25 @@ mcp_interaction_server.gd (137 行：extends、_ready / _process / _physics_proc
 
 验证：`npm test` **224 条全部通过**、`npm run check` 通过；Godot 4.8 `--check-only` 对整条模块继承链编译 exit 0；实机验证：外部启动器拉起与优雅退出、原版 `impact` / `observe` / `regression` 三份测试计划全部通过，以及覆盖全部 20 个领域模块的 28 项代表命令回归（输入/场景树/属性/信号/状态/冻结步进/动画/物理/环境渲染/截图/序列/事件短片/profile/音频/系统/UI/语义区域/批量/测试序列/退出）全部通过。
 
+### 第九轮：真实使用反馈修复（0.3.2）
+
+`0.3.2` 是在 **`0.3.0` 基线**之上的补丁小版本，DSH 基线 `>=0.3.0-0 <0.4.0` 与游戏内协议 **`protocol: 9`** 均保持不变。
+
+| 问题 | 修复 |
+|---|---|
+| `wait_frames` 只存在于 `run_sequence` 步骤，在 `godot_command` 批量里报 `Unknown command: wait_frames` | `wait` 命令新增 `wait_frames` 别名：批量/单条里可直接写 `command:"wait_frames"`，`wait` 命令也接受 `wait_frames` 参数；命令索引升到 126 条 |
+| 断言报错偏弱：表达式调用不存在的函数只回 `On call to 'x':` | `Expression` 求值失败时对照 base 的真实方法/属性表：分别返回 `method not found` / `call_failed` / `property not found`，附 `error_kind`、`method`/`property`、`available_methods`/`available_properties` 与 base 节点名 |
+| `batch` 单条命令失败时整体仍是 `success:true`，容易漏看每行 `error` | 服务端与工具层都按「任一行有 `error` 或 `success:false`」判定整体失败：顶层 `success:false`，并给 `failed_count` / `failed_indices`；后续条目仍继续执行 |
+| `eval` 挂在游离节点上，`$Path` / `self` 不能用 | eval 自动把 `$Path`、`self` 与裸 `get_node("...")` 改写到 `current_scene`（无当前场景回退 `/root`）；`get_tree().root.get_node("/root/...")` 绝对写法继续可用 |
+| `run_sequence` 里 eval `store` 的变量不能在 `assert` 表达式里直接引用 | `assert` / `wait_until` 的 `Expression` 注入前面 `store` 的变量（按名字直接写，如 `{"assert":"hp > 0"}`）；`store` 校验为合法 GDScript 标识符 |
+| eval 单行 `if cond: return "none"; return x` 整体被当成 if 体，条件不成立时静默返回 null | eval 在编译前检测单行 `if/elif/else/for/while` 中 `;` 后仍有语句，直接返回 `error_kind:"single_line_compound"` + 行号 + 拆行/三元表达式修正建议 |
+| `ui set_text` / `ui select` 的入参键是 `value` 而不是 `text` | `ui` 的 `@note`、技能文档与命令说明写明 `value` 才是输入载荷、`text` 只用于筛选控件；漏传 `value` 但传了 `text` 时错误明确写 `` `value`, not `text` `` 并带 `required_key:"value"` |
+| `set_particles` 只支持 `GPUParticles`，对 `CPUParticles2D` 报 `is CPUParticles2D` | 同时支持 `GPUParticles2D/3D` 与 `CPUParticles2D/3D`：CPU 粒子把相同设置写到节点自身属性（`direction`/`gravity` 按 2D/3D 取向量，`scale_min/max` 映射 `scale_amount_min/max`）；顶层键与 `process_material:{...}` 都可传；不支持的节点报错列出可用类 |
+| 截图带 `save_path` 仍会回读整张图做内联，大文件想只看路径必须记得传 `return_image:false` | 工具描述、`@note` 与技能文档明确：`save_path` + 默认 `return_image:true` 仍会回读并附加内联图片，只要路径/大文件请传 `return_image:false`（只落盘、不回读/不附加） |
+| 自动节点名（`@CanvasLayer@11`）让 `node_path` 又长又脆 | `spawn_node` 未传 `name` 时回执直接提示自动生成名并建议显式命名；技能与命令说明建议关键节点显式命名、标准 Control 优先用 `ui` 按文字点击 |
+
+验证：`npm test` **237 条全部通过**（新增 `fixes-032.test.mjs` 8 条）；`npm run check` 通过；Godot 4.8.stable `--check-only` 编译整条模块链通过；实机脚本 `scripts/test/fixes_032.gd` 在不启 TCP 的情况下直接挂载服务端，验证 eval 场景改写/单行分号拒绝、`store` 变量断言与缺失方法诊断、`wait_frames` 与 batch 整体失败、`CPUParticles2D/3D`、`ui` 的 `value` 报错与命名提示全部 PASS；顺带修复 `scripts/test/eval_guard.gd` 在 0.3.0 模块化拆分后仍从入口脚本常量表找 `EVAL_DEBUGGER_REFUSAL` 的误报（现从 `server/base.gd` 读取，PASS），`signal_arity.gd` 通过。
+
 ### 未覆盖
 
 `multiplayer` 的完整双向互通（服务端 ↔ 客户端）、`rpc`、导出分支、XR 与移动端、长时间稳定性（单轮最长约 50 分钟）、编辑器内运行与独立运行的行为差异。
@@ -335,7 +354,7 @@ mcp_interaction_server.gd (137 行：extends、_ready / _process / _physics_proc
 
 ```bash
 npm run check     # 插件契约检查
-npm test          # 回归测试（参数封装 + await_signal + 激活门禁 + 批量命令 + 路径/截图/eval 运行时 + 启动参数/退出报告/序列工具 + 日志诊断/合并 + 输出整形与测试计划 + JSON/校验/工程生成，共 224 条）
+npm test          # 回归测试（参数封装 + await_signal + 激活门禁 + 批量命令 + 路径/截图/eval 运行时 + 启动参数/退出报告/序列工具 + 日志诊断/合并 + 输出整形与测试计划 + JSON/校验/工程生成 + 0.3.2 反馈修复，共 237 条）
 npm run docs:params   # 从服务端源码重新生成命令/动作索引
 
 # 需要本机 Godot 的实机回归（信号参数传递；本项目在 4.8 上验证）

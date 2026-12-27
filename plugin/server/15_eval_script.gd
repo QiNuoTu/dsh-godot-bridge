@@ -2,7 +2,7 @@
 extends "14_input_keys.gd"
 
 # --- Eval: Execute arbitrary GDScript at runtime ---
-## @note Code is wrapped in `func _run():` — write `return <expr>` to get a value; a bare expression only yields null. Dictionary keys must be quoted: return {"need": 1}, not {need: 1}. Do not use `:=` on a Variant (dict.get(), array[i]): write `var x: Variant = ...` or plain `=`. Variables declared inside if/for/while are block-scoped. Space-only indentation is normalized to tabs automatically; genuinely mixed space+tab indentation is rejected. `$Path` and `self` refer to the detached eval Node, not your scene: use get_tree().root.get_node("/root/..."). Runtime errors do not raise into eval; their backtrace appears in godot_get_debug_output (the plugin also attaches runtime_error when it captures it). Do not queue_free() a node while its _input/_process callback is still running — use call_deferred("queue_free") or free it afterward.
+## @note Code is wrapped in `func _run():` — write `return <expr>` to get a value; a bare expression only yields null. Dictionary keys must be quoted: return {"need": 1}, not {need: 1}. Do not use `:=` on a Variant (dict.get(), array[i]): write `var x: Variant = ...` or plain `=`. Variables declared inside if/for/while are block-scoped. Space-only indentation is normalized to tabs automatically; genuinely mixed space+tab indentation is rejected. Single-line compound statements cannot contain `;` in eval: `if cond: return "a"; return b` puts BOTH returns inside the if body, so cond=false silently returns null — split the statements across lines or use a ternary `return "a" if cond else b` (the same applies to else/for/while). `$Path`, `self` and bare `get_node("...")` are resolved against current_scene (fallback /root); absolute `get_tree().root.get_node("/root/...")` also works. Runtime errors do not raise into eval; their backtrace appears in godot_get_debug_output (the plugin also attaches runtime_error when it captures it). Do not queue_free() a node while its _input/_process callback is still running — use call_deferred("queue_free") or free it afterward.
 func _cmd_eval(params: Dictionary) -> void:
 	if _local_debugger:
 		_send_response({"error": EVAL_DEBUGGER_REFUSAL, "diagnosis": "debugger-trap", "next": "run the code with godot_run_headless --script, or restart the instance without debug:true"})
@@ -12,8 +12,25 @@ func _cmd_eval(params: Dictionary) -> void:
 		_send_response({"error": "No code provided"})
 		return
 
+	# 单行复合语句里的分号会把后续语句全部吞进 if/for/while 体：先明确拒绝，
+	# 不再让 `if cond: return "a"; return b` 在 cond=false 时静默返回 null。
+	var context_code: String = _eval_rewrite_context(code)
+	var inline_line: int = _eval_inline_compound_line(context_code)
+	if inline_line > 0:
+		var preview_source: String = EVAL_HEADER + _indent_code(context_code) + "\n"
+		var inline_fix: String = "Split the statements onto separate lines (put the second return on its own line) or use a ternary expression: return \"a\" if cond else b."
+		_send_response({
+			"error": "Single-line compound statement with ';' on line %d cannot be used in eval" % inline_line,
+			"error_kind": "single_line_compound",
+			"line_in_your_code": inline_line,
+			"user_code_start_line": _eval_user_start_line(preview_source),
+			"source_code": preview_source,
+			"eval_fix": inline_fix,
+			"hint": "GDScript treats every ';'-separated statement after `if cond:` as part of the inline body, so `if cond: return \"none\"; return x` returns null when cond is false. " + inline_fix,
+		})
+		return
 	# 包装壳固定用 tab 缩进；用户片段由 _indent_code 归一化缩进后接在 func _run(): 下。
-	var script_source: String = "extends Node\n\nfunc execute():\n\tvar __result = null\n\t__result = await _run()\n\treturn __result\n\nfunc _run():\n" + _indent_code(code) + "\n"
+	var script_source: String = EVAL_HEADER + _indent_code(context_code) + "\n"
 	var slot: Dictionary = _eval_slot_for(script_source)
 	if slot.is_empty():
 		_send_response({"error": "All eval slots in use. Wait a frame, or release stored script references."})
@@ -32,7 +49,7 @@ func _cmd_eval(params: Dictionary) -> void:
 		causes.append("dictionary keys must be quoted: write {\"need\": value}, not {need: value} (unquoted keys are parsed as identifiers)")
 		causes.append("do not use := when the right side is a Variant (dict.get(), array[i], a bare name from get_node()); write `var x: Variant = ...` or plain `var x = ...`")
 		causes.append("variables declared inside if / for / while are block-scoped and invisible after the block; declare them before the block")
-		causes.append("eval runs in a detached Node: `$Path` / `self` / scene node names are NOT in scope — use get_tree().root.get_node(\"/root/X\") or get_tree().current_scene")
+		causes.append("`$Path` / `self` / bare get_node(\"...\") resolve against current_scene (fallback /root); for autoloads use get_tree().root.get_node(\"/root/X\"), and prefer absolute paths when the current scene is unclear")
 		causes.append("unbalanced brackets or quotes in the snippet")
 		var hint: String = "Check these in order: "
 		for i in causes.size():
@@ -51,6 +68,8 @@ func _cmd_eval(params: Dictionary) -> void:
 
 	var temp_node: Node = Node.new()
 	temp_node.set_script(slot["script"])
+	# $Path / self / bare get_node(...) 都落到当前场景（没有 current_scene 时退回 root）。
+	temp_node.set("__eval_scene", _eval_context_scene())
 	# Allow eval to work even when game is paused
 	temp_node.process_mode = Node.PROCESS_MODE_ALWAYS
 	add_child(temp_node)
@@ -64,7 +83,7 @@ func _cmd_eval(params: Dictionary) -> void:
 	var payload: Dictionary = {"success": true, "result": _variant_to_json(result)}
 	if result == null:
 		# 静默的 null 最误导：分不清「本来就算出 null」和「运行时报错被吞了」。
-		payload["note"] = "eval returned null. Either your code evaluated to null on purpose, or it hit a runtime error (null node path, missing property): GDScript errors do not propagate into eval, so the real backtrace is only in godot_get_debug_output. eval also runs in a detached Node — `$Path` and `self` do not refer to your scene; use get_tree().root.get_node(\"...\")."
+		payload["note"] = "eval returned null. Either your code evaluated to null on purpose, or it hit a runtime error (null node path, missing property): GDScript errors do not propagate into eval, so the real backtrace is only in godot_get_debug_output. `$Path`, `self` and bare get_node(\"...\") target current_scene (fallback /root); for autoloads use get_tree().root.get_node(\"/root/...\")."
 	_send_response(payload)
 
 
@@ -177,6 +196,210 @@ func _indent_code(code: String) -> String:
 	return str(_eval_normalize_indent(code).get("source", ""))
 
 
+## eval 的当前场景基准：优先 current_scene，未切场景时退回 /root。
+func _eval_context_scene() -> Node:
+	var tree: SceneTree = get_tree()
+	if tree == null:
+		return null
+	if tree.current_scene != null:
+		return tree.current_scene
+	return tree.root
+
+
+func _eval_is_ident_start(ch: String) -> bool:
+	var u: int = ch.unicode_at(0)
+	return (u >= 65 and u <= 90) or (u >= 97 and u <= 122) or u == 95
+
+
+func _eval_is_ident_char(ch: String) -> bool:
+	var u: int = ch.unicode_at(0)
+	return _eval_is_ident_start(ch) or (u >= 48 and u <= 57)
+
+
+func _eval_is_path_char(ch: String) -> bool:
+	return _eval_is_ident_char(ch) or ch == "/" or ch == "@"
+
+
+## 把用户片段里的 `$Path`、`self`、裸 `get_node("...")` 改写到当前场景：
+## 包装 Node 是服务桥的子节点（游离于场景之外），不改写的话 `$Path`/`self`
+## 会落在包装 Node 上，而不是游戏场景根节点。
+func _eval_rewrite_context(code: String) -> String:
+	var out: String = ""
+	var i: int = 0
+	var n: int = code.length()
+	var prev_sig: String = ""
+	while i < n:
+		var c: String = code[i]
+		if c == "#":
+			var end_c: int = code.find("\n", i)
+			if end_c < 0:
+				out += code.substr(i)
+				break
+			out += code.substr(i, end_c - i)
+			i = end_c
+			continue
+		if c == "\"" or c == "'":
+			var q_start: int = i
+			var q: String = c
+			var triple: bool = code.substr(i, 3) == q.repeat(3)
+			var j: int = i + (3 if triple else 1)
+			if triple:
+				while j < n:
+					if code[j] == "\\":
+						j += 2
+						continue
+					if code.substr(j, 3) == q.repeat(3):
+						j += 3
+						break
+					j += 1
+			else:
+				while j < n:
+					if code[j] == "\\":
+						j += 2
+						continue
+					if code[j] == q:
+						j += 1
+						break
+					if code[j] == "\n":
+						break
+					j += 1
+			out += code.substr(q_start, j - q_start)
+			i = j
+			prev_sig = q
+			continue
+		if c == "$":
+			if i + 1 < n and (code[i + 1] == "\"" or code[i + 1] == "'"):
+				var q2: String = code[i + 1]
+				var k: int = i + 2
+				while k < n:
+					if code[k] == "\\":
+						k += 2
+						continue
+					if code[k] == q2:
+						k += 1
+						break
+					k += 1
+				out += "__eval_scene.get_node(" + code.substr(i + 1, k - (i + 1)) + ")"
+				i = k
+				prev_sig = ")"
+				continue
+			var p0: int = i + 1
+			var p1: int = p0
+			while p1 < n and _eval_is_path_char(code[p1]):
+				p1 += 1
+			if p1 == p0:
+				out += c
+				i += 1
+				prev_sig = c
+				continue
+			var node_path: String = code.substr(p0, p1 - p0)
+			out += "__eval_scene.get_node(\"" + node_path.replace("\\", "\\\\").replace("\"", "\\\"") + "\")"
+			i = p1
+			prev_sig = ")"
+			continue
+		if _eval_is_ident_start(c) and (i == 0 or not _eval_is_ident_char(code[i - 1])):
+			var w0: int = i
+			var w1: int = i + 1
+			while w1 < n and _eval_is_ident_char(code[w1]):
+				w1 += 1
+			var word: String = code.substr(w0, w1 - w0)
+			if word == "self":
+				out += "__eval_scene"
+			elif (word == "get_node" or word == "get_node_or_null") and prev_sig != ".":
+				out += "__eval_scene." + word
+			else:
+				out += word
+			prev_sig = word.substr(word.length() - 1, 1)
+			i = w1
+			continue
+		out += c
+		if c != " " and c != "\t" and c != "\n" and c != "\r":
+			prev_sig = c
+		i += 1
+	return out
+
+
+## 返回第一条「单行 if/elif/else/for/while 里带分号且后面还有语句」的行号（1-based）。
+## 这类写法在 GDScript 里会把分号后的语句全部算进内联体，条件不成立时直接落空。
+func _eval_inline_compound_line(code: String) -> int:
+	var lines: PackedStringArray = code.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+	var quote: String = ""
+	var kw_re: RegEx = RegEx.new()
+	kw_re.compile("^(?:if|elif|else|for|while)\\b")
+	for li in lines.size():
+		var line: String = lines[li]
+		var code_line: String = ""
+		var i: int = 0
+		var entered_in_quote: bool = quote != ""
+		while i < line.length():
+			var c: String = line[i]
+			if quote != "":
+				if c == "\\":
+					code_line += "  "
+					i += 2
+					continue
+				if quote.length() == 3:
+					if line.substr(i, 3) == quote:
+						code_line += "   "
+						i += 3
+						quote = ""
+						continue
+				elif c == quote:
+					code_line += " "
+					i += 1
+					quote = ""
+					continue
+				code_line += " "
+				i += 1
+				continue
+			if c == "#":
+				break
+			if c == "\"" or c == "'":
+				var triple: String = c.repeat(3)
+				if line.substr(i, 3) == triple:
+					quote = triple
+					code_line += "   "
+					i += 3
+				else:
+					quote = c
+					code_line += " "
+					i += 1
+				continue
+			code_line += c
+			i += 1
+		if entered_in_quote:
+			continue
+		var trimmed: String = code_line.strip_edges()
+		if trimmed == "" or kw_re.search(trimmed) == null:
+			continue
+		var depth: int = 0
+		var colon_at: int = -1
+		for j in trimmed.length():
+			var ch: String = trimmed[j]
+			if ch == "(" or ch == "[" or ch == "{":
+				depth += 1
+			elif ch == ")" or ch == "]" or ch == "}":
+				depth -= 1
+			elif ch == ":" and depth == 0:
+				colon_at = j
+				break
+		if colon_at < 0:
+			continue
+		if trimmed.substr(colon_at + 1).strip_edges() == "":
+			continue
+		depth = 0
+		for k in range(colon_at + 1, trimmed.length()):
+			var ch2: String = trimmed[k]
+			if ch2 == "(" or ch2 == "[" or ch2 == "{":
+				depth += 1
+			elif ch2 == ")" or ch2 == "]" or ch2 == "}":
+				depth -= 1
+			elif ch2 == ";" and depth == 0:
+				if trimmed.substr(k + 1).strip_edges() != "":
+					return li + 1
+	return -1
+
+
 func _cmd_script(params: Dictionary) -> void:
 	var node_path: String = params.get("node_path", "")
 	var node: Node = get_tree().root.get_node_or_null(node_path)
@@ -230,14 +453,134 @@ func _resolve_expression_base(base_path: String) -> Dictionary:
 
 
 ## 用 Expression 求值一条 GDScript 表达式（base 上解析属性/方法）。
-## 返回 {ok:true, value, json} 或 {ok:false, error, error_line?, value?}。
-func _eval_expression(expr: String, base: Object) -> Dictionary:
+## variables：run_sequence 里 store 的变量，按名字注入为 Expression 输入变量，
+## 于是 assert 里可以直接写 `hp > 0`，不必再拼完整节点路径。
+## 返回 {ok:true, value, json} 或 {ok:false, error, error_kind, hint?, value?}。
+func _eval_expression(expr: String, base: Object, variables: Dictionary = {}) -> Dictionary:
+	var input_names: PackedStringArray = PackedStringArray()
+	var input_values: Array = []
+	for raw_key in variables.keys():
+		var vname: String = str(raw_key)
+		if vname.is_empty() or not _eval_is_ident_start(vname[0]):
+			continue
+		var valid_name: bool = true
+		for ci in range(1, vname.length()):
+			if not _eval_is_ident_char(vname[ci]):
+				valid_name = false
+				break
+		if not valid_name:
+			continue
+		input_names.append(vname)
+		input_values.append(variables[raw_key])
 	var e: Expression = Expression.new()
-	var perr: int = e.parse(expr, PackedStringArray())
+	var perr: int = e.parse(expr, input_names)
 	if perr != OK:
-		return {"ok": false, "error": "expression parse error: %s" % e.get_error_text()}
-	var value: Variant = e.execute([], base, false)
+		var parse_err: String = e.get_error_text()
+		var var_list: String = ", ".join(input_names) if not input_names.is_empty() else "(none)"
+		return {
+			"ok": false,
+			"error_kind": "parse",
+			"error": "expression parse error: %s (expression: %s)" % [parse_err, expr],
+			"hint": "Check GDScript expression syntax. Stored vars available by name: %s." % var_list,
+		}
+	var value: Variant = e.execute(input_values, base, false)
 	if e.has_execute_failed():
-		return {"ok": false, "error": "expression evaluation failed: %s" % e.get_error_text(), "value": _variant_to_json(value)}
+		return _eval_expression_failed(expr, base, e.get_error_text(), value)
 	return {"ok": true, "value": value, "json": _variant_to_json(value)}
 
+
+func _eval_base_label(base: Object) -> String:
+	var label: String = base.get_class()
+	if base is Node and str(base.name) != "":
+		label = "%s '%s'" % [label, str(base.name)]
+	var scr: Variant = base.get_script()
+	if scr is GDScript:
+		var gname: String = str((scr as GDScript).get_global_name())
+		if gname != "":
+			label += " (class_name %s)" % gname
+	return label
+
+
+func _eval_script_method_names(base: Object) -> Array:
+	var names: Array = []
+	var scr: Variant = base.get_script()
+	if scr is GDScript:
+		for m in (scr as GDScript).get_script_method_list():
+			var mname: String = str(m.get("name", ""))
+			if not mname.is_empty() and not names.has(mname):
+				names.append(mname)
+	names.sort()
+	return names.slice(0, 40)
+
+
+func _eval_script_property_names(base: Object) -> Array:
+	var names: Array = []
+	for prop in base.get_property_list():
+		var usage: int = int(prop.get("usage", 0))
+		if (usage & PROPERTY_USAGE_SCRIPT_VARIABLE) == 0:
+			continue
+		var pname: String = str(prop.get("name", ""))
+		if not pname.is_empty() and not names.has(pname):
+			names.append(pname)
+	names.sort()
+	return names.slice(0, 40)
+
+
+func _eval_method_argc(base: Object, method_name: String) -> int:
+	for m in base.get_method_list():
+		if str(m.get("name", "")) == method_name:
+			var args: Variant = m.get("args", [])
+			if args is Array:
+				return (args as Array).size()
+			return -1
+	return -1
+
+
+## Expression 的 execute 失败时 Godot 只给 "On call to 'x':" 这种半句话。
+## 这里对照 base 的真实方法/属性表还原成可执行的报错：方法不存在 / 参数不对 /
+## 属性不存在，并附上 name 或 available_methods，避免只看到一截冒号。
+func _eval_expression_failed(expr: String, base: Object, raw_text: String, value: Variant) -> Dictionary:
+	var detail: String = str(raw_text).strip_edges()
+	var base_label: String = _eval_base_label(base)
+	var out: Dictionary = {"ok": false, "value": _variant_to_json(value), "error_kind": "execute"}
+	var call_re: RegEx = RegEx.new()
+	call_re.compile("On call to '([^']+)'")
+	var cm: RegExMatch = call_re.search(detail)
+	if cm != null:
+		var method_name: String = cm.get_string(1)
+		out["method"] = method_name
+		if not base.has_method(method_name):
+			var available: Array = _eval_script_method_names(base)
+			out["error_kind"] = "method_not_found"
+			out["available_methods"] = available
+			var list_text: String = "none" if available.is_empty() else ", ".join(PackedStringArray(available))
+			out["error"] = "expression evaluation failed: method not found: '%s' does not exist on %s (expression: %s)" % [method_name, base_label, expr]
+			out["hint"] = "Unknown method '%s' on %s. Methods defined by the base's script: %s. Check the spelling, or pass base_path to the node that defines it." % [method_name, base_label, list_text]
+			return out
+		var argc: int = _eval_method_argc(base, method_name)
+		var arg_note: String = ""
+		if argc >= 0:
+			arg_note = ", takes %d parameter(s)" % argc
+			out["parameter_count"] = argc
+		out["error_kind"] = "call_failed"
+		var shown_detail: String = detail if detail != "" else "Godot reported no detail"
+		out["error"] = "expression evaluation failed: call to method '%s' on %s failed (check argument count/types%s; expression: %s; Godot said: %s)" % [method_name, base_label, arg_note, expr, shown_detail]
+		out["hint"] = "Method '%s' exists on %s but this call failed; verify the number and types of arguments." % [method_name, base_label]
+		return out
+	var prop_re: RegEx = RegEx.new()
+	prop_re.compile("Invalid named index '([^']+)' for base type")
+	var pm: RegExMatch = prop_re.search(detail)
+	if pm != null:
+		var prop_name: String = pm.get_string(1)
+		var props: Array = _eval_script_property_names(base)
+		out["error_kind"] = "property_not_found"
+		out["property"] = prop_name
+		out["available_properties"] = props
+		var plist: String = "none" if props.is_empty() else ", ".join(PackedStringArray(props))
+		out["error"] = "expression evaluation failed: property not found: '%s' does not exist on %s (expression: %s)" % [prop_name, base_label, expr]
+		out["hint"] = "Unknown property '%s' on %s. Script properties: %s. Check the spelling, or pass base_path to the node that defines it." % [prop_name, base_label, plist]
+		return out
+	var generic_detail: String = detail if detail != "" else "Godot reported no detail"
+	out["error"] = "expression evaluation failed: %s (expression: %s; base: %s)" % [generic_detail, expr, base_label]
+	out["hint"] = "Check method/property names and argument types on %s; set base_path to the node that defines them (default: current_scene)." % base_label
+	return out

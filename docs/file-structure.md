@@ -1,6 +1,6 @@
 # 文件与目录文档
 
-> 本文档说明 `dsh-godot-bridge`（版本 `0.3.1`）仓库各目录与文件的职责、相互依赖关系、发布时哪些文件会被打包，以及修改时应该去哪个文件。
+> 本文档说明 `dsh-godot-bridge`（版本 `0.3.2`）仓库各目录与文件的职责、相互依赖关系、发布时哪些文件会被打包，以及修改时应该去哪个文件。
 >
 > 工具与命令 API 见 [API 参考](./api-reference.md)，其他 Agent 接入见 [兼容接入说明](./agent-compatibility.md)。
 
@@ -20,7 +20,7 @@ dsh-godot-bridge/
 │   ├── godot_operations.gd      # 无头静态操作脚本（godot_headless_op 的 17 个操作）
 │   ├── validate_script.gd       # 单脚本编译校验脚本（配合 --check-only）
 │   ├── debug-guard.mjs          # 启动参数校验/组装、调试器检测与回溯解析等纯函数
-│   ├── command-spec.json        # 自动生成的 125 条游戏内命令键/action/notes/enums 索引
+│   ├── command-spec.json        # 自动生成的 126 条游戏内命令键/action/notes/enums 索引
 │   ├── tools/                   # 14 个 DSH 工具的定义（按 4 个域分组）
 │   ├── lib/                     # 28 个运行时与辅助模块（进程/TCP 桥/诊断/测试计划/输出/技能等）
 │   ├── server/                  # 游戏内服务端领域模块（base.gd + 20 个逐级 extends 的领域基类）
@@ -87,7 +87,7 @@ dsh-godot-bridge/
 | `godot_operations.gd` | GDScript | 无头一次性脚本（`godot_headless_op` 的后端，配合 `--script godot_operations.gd <operation> <paramsJson>` 调用）。实现 `create_scene`、`add_node`、`load_sprite`、`read_scene`（解析 `.tscn` 为 JSON）、`modify_node`、`attach_script`、`create_resource`、`manage_scene_structure` 等 16 个文件/场景/资源操作（第 17 个 `import_resources` 由 Node 侧直接跑 `--import`）。完成后 `quit()`。 |
 | `validate_script.gd` | GDScript | 脚本编译检查辅助脚本，配合 `godot --headless --check-only` 校验目标 `.gd` 文件，把编译结果打到 stdout/stderr，由 `lib/validate-report.mjs` 解析归类。 |
 | `debug-guard.mjs` | Node ESM | 纯函数层（无 DSH `ctx` 依赖）：`normalizeLaunchOptions`（`resolution`、`position`、`fixed_fps`、`max_fps`、`movie_path`、`movie`、`user_args`、`background`/`headless` 互斥、像素预算等校验）、`buildLauncherArgv`（生成 `--path <p> --script <launcher> ...` 参数）、`launchEnv`（注入 `GODOT_BRIDGE_DEBUGGER`）、`detectDebuggerTrap` / `parseDebuggerTrace` / `buildExitReport` 相关调试信息解析。 |
-| `command-spec.json` | JSON | **自动生成的命令规格文件**（`scripts/gen-command-params.mjs` 产出，勿手改）。含 `generator`、`commands`（125 个命令的 `{ keys, actions: { [action]: keys[] }, notes }`）与 `enums`（命令枚举参数可选值）。被 `plugin/lib/command-spec.mjs` 读取用于 `godot_command_spec` 查询和运行时未知键告警。 |
+| `command-spec.json` | JSON | **自动生成的命令规格文件**（`scripts/gen-command-params.mjs` 产出，勿手改）。含 `generator`、`commands`（126 个命令的 `{ keys, actions: { [action]: keys[] }, notes }`）与 `enums`（命令枚举参数可选值）。被 `plugin/lib/command-spec.mjs` 读取用于 `godot_command_spec` 查询和运行时未知键告警。 |
 | `*.gd.uid` | 文本 | Godot 4 为脚本生成的稳定资源 UID 文件。保留在版本库中可保证 `extends` 与 `load` 引用稳定；`files` 白名单 `plugin/` 会把它们一并打包。 |
 
 ### 4.2 `plugin/server/` —— 服务端领域模块继承链（`base.gd` + 20 个模块）
@@ -125,7 +125,7 @@ dsh-godot-bridge/
 - **相对 `extends "xx.gd"` 的意义**：兄弟模块间用同目录相对路径 `extends`（子目录模块通过相对上一层解析），非侵入 `launch.gd` 从游戏工程外部用绝对文件路径 `load()` 时，Godot 按脚本所在物理目录解析继承链，不需要脚本位于用户 `res://` 下。
 - **依赖方向铁律**：领域模块只能调用**祖先模块或同模块**中的函数（通过函数/桶依赖图 + Tarjan SCC 合并 + 拓扑排序保证无环），所以改代码加函数时不能反过来让子模块依赖父模块尚未定义的符号，否则继承链需要重排。`scripts/test/server-contract.test.mjs` 用 `extractFunction` 按函数名跨文件提取函数体做契约测试，不依赖物理相邻顺序。
 
-各模块职责与承载命令数（125 条分发命令按处理函数归属统计）：
+各模块职责与承载命令数（126 条分发命令按处理函数归属统计）：
 
 | 文件 | 承载命令数 | 职责说明与承载命令 |
 | --- | --- | --- |
@@ -144,14 +144,14 @@ dsh-godot-bridge/
 | `server/12_clip.gd` | 1 | 事件短片：`clip`（滚动帧环形缓存 + 触发前后帧 → 静音 MJPEG `.avi`，`arm`/`trigger`/`status`/`save`/`cancel`，不覆盖已有文件，需渲染模式）。 承载命令：`clip` |
 | `server/13_freeze_frames_signals.gd` | 11 | 时间控制、冻结与信号：精确逐帧 `step_frames`（含别名 `step`）、`pause_game`（含别名 `pause`，支持 `inspect`/`freeze`/`thaw`/`resume`/`pause`）、条件等待 `wait_for`、信号监听/轮询与信号连接/发射命令。承载命令：`await_signal`、`await_signal_poll`、`connect_signal`、`disconnect_signal`、`emit_signal`、`list_signals`、`pause`、`pause_game`、`step`、`step_frames`、`wait_for` |
 | `server/14_input_keys.gd` | 11 | 键鼠/手柄/触控输入注入：支持单帧 `key` tap、`pressed` 保持、组合键/视角/按住帧数与 `route` 选择等。承载命令：`click`、`gamepad`、`input_action`、`input_state`、`key_hold`、`key_press`、`key_release`、`mouse_drag`、`mouse_move`、`scroll`、`touch` |
-| `server/15_eval_script.gd` | 2 | 运行时脚本执行：`eval`（包进游离 Node 的 `func _run():`、空格缩进转 tab、编译槽缓存）与 `script`。 承载命令：`eval`、`script` |
+| `server/15_eval_script.gd` | 2 | 运行时脚本执行：`eval`（包进辅助 Node 的 `func _run():`，`$Path`/`self`/裸 `get_node` 改写到 `current_scene`，单行复合语句分号报错，空格缩进转 tab，编译槽缓存，Expression 求值诊断）与 `script`。 承载命令：`eval`、`script` |
 | `server/16_capture_seq.gd` | 2 | 连续抓帧与录像序列：`capture_sequence`（精确帧偏移抓帧、`layout:"sheet"` 联系表与 `compare`）与 `record_video`（图片序列 + manifest）。 承载命令：`capture_sequence`、`record_video` |
 | `server/17_event_capture.gd` | 2 | 触发式捕获：`capture_on_event`（条件或信号触发抓帧，`post_frames`/冷却/超时）与 `capture_on_event_poll`（轮询或 `cancel`）。 承载命令：`capture_on_event`、`capture_on_event_poll` |
-| `server/18_scene_nodes.gd` | 17 | 场景与节点核心操作：属性读写校验（`get_property`/`set_property`/`serialize_state`）、方法调用、节点增删/实例化/重挂/分组、场景切换、计时器、`process_mode`/`time_scale`/`wait`。承载命令：`call_method`、`change_scene`、`create_timer`、`find_nodes_by_class`、`get_node_info`、`get_nodes_in_group`、`get_property`、`instantiate_scene`、`manage_group`、`process_mode`、`remove_node`、`reparent_node`、`serialize_state`、`set_property`、`spawn_node`、`time_scale`、`wait` |
+| `server/18_scene_nodes.gd` | 18 | 场景与节点核心操作：属性读写校验（`get_property`/`set_property`/`serialize_state`）、方法调用、节点增删/实例化/重挂/分组、场景切换、计时器、`process_mode`/`time_scale`/`wait`（含别名 `wait_frames`）。承载命令：`call_method`、`change_scene`、`create_timer`、`find_nodes_by_class`、`get_node_info`、`get_nodes_in_group`、`get_property`、`instantiate_scene`、`manage_group`、`process_mode`、`remove_node`、`reparent_node`、`serialize_state`、`set_property`、`spawn_node`、`time_scale`、`wait`、`wait_frames` |
 | `server/19_render_env.gd` | 17 | 渲染、相机、画布与环境：相机与环境、2D 灯光/画布/Parallax、渲染参数与调试绘制、3D 光效/GI/Sky/视口等。承载命令：`3d_effects`、`camera_attributes`、`canvas`、`canvas_draw`、`debug_draw`、`environment`、`get_camera`、`gi`、`light_2d`、`light_3d`、`parallax`、`render_settings`、`set_camera`、`set_shader_param`、`sky`、`viewport`、`world_settings` |
 | `server/20_dispatch_sequence.gd` | 2 | 总调度与批量编排：`_handle_command`（JSON 解析、`_busy` 锁、`_wire_decode`、未知键收集与 await 派发）与 `_dispatch_command`（`match` 总表）；业务上承载 `batch`（顺序执行多条子命令并统一回包，禁止嵌套）与 `run_sequence`（测试序列步骤执行）。 承载命令：`batch`、`run_sequence` |
 
-> 注：各模块命令归属按实现其 `_cmd_*` 处理函数所在的 `.gd` 文件统计，合计 125 条，与 `command-spec.json` 一致。另外，`godot_command` 的 `command:"test"` 在 Node 侧 `plugin/lib/plan-runner.mjs` 运行测试计划（不走游戏内 `match command`）；`profile` 未给 `action` 或 `action:"sample"` 时由 `interaction.mjs` 在插件层先跑采样循环再按需发 TCP 命令。
+> 注：各模块命令归属按实现其 `_cmd_*` 处理函数所在的 `.gd` 文件统计，合计 126 条，与 `command-spec.json` 一致。另外，`godot_command` 的 `command:"test"` 在 Node 侧 `plugin/lib/plan-runner.mjs` 运行测试计划（不走游戏内 `match command`）；`profile` 未给 `action` 或 `action:"sample"` 时由 `interaction.mjs` 在插件层先跑采样循环再按需发 TCP 命令。
 
 ### 4.3 `plugin/tools/` —— 四组工具定义
 
@@ -228,7 +228,7 @@ dsh-godot-bridge/
 | 文件 | 生成方式 | 维护说明 |
 | --- | --- | --- |
 | `agent-compatibility.md` | 手写 | 面向外部 AI / Agent 的接入契约：DSH 工具路径（含 skills 门禁）、外部直连 TCP 启动器/协议/代码示例、单客户端与 `_busy` 并发规则、端口接管与进程所有权、Variant/64 位整数编码、排错手册。协议或行为契约变更时同步修改。 |
-| `api-reference.md` | 自动（`npm run docs:api` → `scripts/gen-docs.mjs`） | 从活的工具定义源码、`command-spec.json`、`constants.mjs` 和 `godot_operations.gd` 生成，覆盖插件导出、环境变量、14 个工具完整参数表与描述、125 条游戏命令的键/action/枚举/notes 以及无头/工程分支。请勿手改；`npm test` 中的 `scripts/test/docs.test.mjs` 会执行 `--check` 检查它是否与代码同步。 |
+| `api-reference.md` | 自动（`npm run docs:api` → `scripts/gen-docs.mjs`） | 从活的工具定义源码、`command-spec.json`、`constants.mjs` 和 `godot_operations.gd` 生成，覆盖插件导出、环境变量、14 个工具完整参数表与描述、126 条游戏命令的键/action/枚举/notes 以及无头/工程分支。请勿手改；`npm test` 中的 `scripts/test/docs.test.mjs` 会执行 `--check` 检查它是否与代码同步。 |
 | `file-structure.md` | 手写 | 本文件。新增/删除/重命名目录或核心文件时请同步更新。 |
 
 ---
@@ -239,7 +239,7 @@ dsh-godot-bridge/
 | --- | --- |
 | `scripts/check-plugin-contract.mjs` | `npm run check`（或 `node scripts/check-plugin-contract.mjs --root <dir>`）。纯静态检查，无需 DSH 安装：验证 `package.json` 的 `main`/`exports`/`dsh.bundle.patch` 存在且在 `files` 白名单内；`dsh.client` 声明字段合法、`client/client.js` 用 `__ModuleLoader__.load` 注册正确 `id`、只 require 平台种子模块、注册槽位 key 匹配；扫描 `plugin/` 中所有 `@deepseek-ai/*` import 是否都在 `peerDependencies` 声明（防止 symlink/linked 根路径报 `ERR_MODULE_NOT_FOUND`）；验证入口导出 `name`/`apply` 且无 `export default`。 |
 | `scripts/gen-command-params.mjs` | `npm run docs:params`。通过 `scripts/lib/server-source.mjs` 读取完整继承链合并源码，从 `match command` 提取命令、从 `match action` / `if action ==` 提取合法 action、从 `params.get(...)` 等提取实际读取的参数键、`## @note` 提取语义约定，写回三处：`.agents/skills/godot-command-api/references/parameters.md`、`plugin/command-spec.json`、`plugin/server/base.gd` 中生成标记之间的 `ACTION_SETS`。**改完服务端命令或参数后必须运行它**，再运行 `npm run docs:api` 同步 API 文档。 |
-| `scripts/gen-docs.mjs` | `npm run docs:api`。调用四组 `create*Tools` 拿到活的工具参数 schema（用脚本生成 14 个工具的参数表），读取 `command-spec.json` 与 `constants.mjs` 生成 125 条命令详情与索引，解析 `godot_operations.gd` 各函数体的 `params` 键，输出 `docs/api-reference.md`。加 `--check` 时只比较文件内容是否一致（供测试调用）。 |
+| `scripts/gen-docs.mjs` | `npm run docs:api`。调用四组 `create*Tools` 拿到活的工具参数 schema（用脚本生成 14 个工具的参数表），读取 `command-spec.json` 与 `constants.mjs` 生成 126 条命令详情与索引，解析 `godot_operations.gd` 各函数体的 `params` 键，输出 `docs/api-reference.md`。加 `--check` 时只比较文件内容是否一致（供测试调用）。 |
 | `scripts/diagnose-dsh-resolution.mjs` | 诊断插件在 DSH profile 中为何解析不到 `@deepseek-ai/*` 包（典型于升级 DSH 后工具消失）。会自动以 DSH 桌面端 Electron 的 Node 模式（`ELECTRON_RUN_AS_NODE=1`）重新执行自身，加载 `@deepseek-ai/dsh-app-boot` 的真实运行时解析配置，并在 worker（`scripts/lib/resolution-probe-worker.mjs`）中按 launcher 同等方式 import 插件入口。支持 `--dsh-app`、`--home`、`--profile`、`--repo`（模拟 linked 根目录）、`--target`、`--expect ok\|fail`。 |
 | `scripts/lib/server-source.mjs` | 导出 `SERVER_ENTRY` 与 `serverChainPaths()`，沿 `mcp_interaction_server.gd` 的相对 `extends "..."` 链追溯到 `base.gd`（带循环检测），返回从基类到叶子入口排序的文件列表和合并源码文本。 |
 | `scripts/lib/resolution-probe-worker.mjs` | 被 `diagnose-dsh-resolution.mjs` 在 worker 中加载的探针模块，执行实际的模块解析与入口导入测试并回传结果。 |
@@ -259,8 +259,9 @@ dsh-godot-bridge/
    - `batch.test.mjs`、`await-signal.test.mjs`、`eval-guard.test.mjs`、`eval-runtime.test.mjs`、`exit-report.test.mjs`、`json-lossless.test.mjs`、`validate-report.test.mjs`。
    - `server-contract.test.mjs`：跨 20 个领域模块检查服务端函数/协议契约（使用 `extractFunction` 提取函数体）。
    - `merge-v040.test.mjs`：保障后续合并进来的特性（冻结/快照/UI 操作/clip/紧凑树/性能时间线等）的参数与语义不回归。
+   - `fixes-032.test.mjs`：锁定 0.3.2 使用反馈修复——`wait_frames` 别名、batch 整体 `success`/`failed_indices`、断言 `store` 变量与缺失方法/属性诊断、eval 场景改写与单行分号拒绝、`ui` 的 `value` 键、`CPUParticles` 与节点命名/截图提示。
 3. **GDScript 测试夹具**（非 `node --test` 直接运行，由对应测试读取内容或交给 Godot 校验）：
-   - `scripts/test/eval_guard.gd`、`scripts/test/signal_arity.gd`（及对应 `.gd.uid`）。
+   - `scripts/test/eval_guard.gd`、`scripts/test/signal_arity.gd`（及对应 `.gd.uid`）与 `scripts/test/fixes_032.gd`（0.3.2 实机回归：不启 TCP 直接挂服务端跑 eval/sequence/batch/particles/ui/spawn_node）。
 
 运行方式：在符合 `engines.node` 的 Node 版本（如 DSH 自带 Node `24.22.3`）下执行 `npm test` 与 `npm run check`。
 

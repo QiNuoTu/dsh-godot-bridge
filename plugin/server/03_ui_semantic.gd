@@ -546,7 +546,7 @@ func _ui_run(params: Dictionary) -> Dictionary:
 	return {"success": true, "action": action, "control": final_control}
 
 
-## @note Find and operate standard Godot Controls semantically. action:"list" (default) lists controls under root_path (default /root), visible only unless visible_only:false; interactive_only:true narrows to actionable ones (limit default 30, max 80). Filter by text (label/button text; exact:false allows case-insensitive substring), name (wildcard, case-insensitive), type (class/subclass) or node_path. To activate a unique control: click (verifies Godot's actual hover target first), set_text (LineEdit/TextEdit, emits text_changed), set_value (Range, numeric), toggle (toggle BaseButton, bool), select (OptionButton: item label or 0-based index). For a custom-drawn HUD without per-widget nodes use action:"click" with uv:{x,y} in [0,1) of the visible viewport (no other selector) — it injects a real click at that point. Returns {success, control:{path,type,text,center,visible,disabled,interactable,value?,checked?,options?}} or {error, matches:[...]} with candidates when no unique control matched. Custom HUDs can also register semantic regions via ui_regions.
+## @note Find and operate standard Godot Controls semantically. action:"list" (default) lists controls under root_path (default /root), visible only unless visible_only:false; interactive_only:true narrows to actionable ones (limit default 30, max 80). Filter by text (label/button text; exact:false allows case-insensitive substring), name (wildcard, case-insensitive), type (class/subclass) or node_path. To activate a unique control: click (verifies Godot's actual hover target first), set_text (LineEdit/TextEdit, emits text_changed), set_value (Range, numeric), toggle (toggle BaseButton, bool), select (OptionButton: item label or 0-based index). The payload key for set_text/set_value/toggle/select is `value` (not `text`); `text` only selects the target control — e.g. {"action":"set_text","text":"NameBox","value":"Hero"} or {"action":"select","name":"LevelSelect","value":"Hard"}. For a custom-drawn HUD without per-widget nodes use action:"click" with uv:{x,y} in [0,1) of the visible viewport (no other selector) — it injects a real click at that point. Returns {success, control:{path,type,text,center,visible,disabled,interactable,value?,checked?,options?}} or {error, matches:[...]} with candidates when no unique control matched. Custom HUDs can also register semantic regions via ui_regions.
 func _cmd_ui(params: Dictionary) -> void:
 	var action: String = str(params.get("action", "list")).to_lower()
 	var root_path: String = str(params.get("root_path", "/root"))
@@ -609,7 +609,15 @@ func _cmd_ui(params: Dictionary) -> void:
 	if value != null:
 		norm["value"] = value
 	if action != "list" and value == null and not (action == "click"):
-		_send_response({"error": "ui action %s requires value (text/number/bool/label or index)" % action})
+		var needs_payload: String = "ui action %s requires `value` (string/number/bool/option label or index)" % action
+		if text_filter != "":
+			needs_payload = "ui action %s requires `value`, not `text` (got text but no value)" % action
+		_send_response({
+			"error": needs_payload,
+			"action": action,
+			"required_key": "value",
+			"hint": "`text` only selects the target control; put the input text/value/bool/index in `value`.",
+		})
 		return
 	var result: Dictionary = _ui_run(norm)
 	if result.has("point") and not result.has("error"):

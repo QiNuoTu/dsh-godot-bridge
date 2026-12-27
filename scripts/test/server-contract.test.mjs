@@ -243,12 +243,13 @@ test('set_shader_param 未知 uniform 时列出 available_parameters', () => {
   assert.match(body, /Unknown shader parameter/)
 })
 
-test('eval 编译失败提示覆盖字典键加引号 / := Variant / 块作用域 / 脱离场景', () => {
+test('eval 编译失败提示覆盖字典键加引号 / := Variant / 块作用域 / 当前场景与单行分号', () => {
   const body = extractFunction(GD, '_cmd_eval')
   assert.match(body, /dictionary keys must be quoted/)
   assert.match(body, /Variant/)
   assert.match(body, /block-scoped/)
-  assert.match(body, /detached Node/)
+  assert.match(body, /current_scene/)
+  assert.match(body, /single_line_compound/)
   const note = extractFunction(GD, '_cmd_eval')
   assert.match(note, /quoted/)
   assert.match(note, /block-scoped/)
@@ -403,7 +404,7 @@ test('run_sequence：步骤校验、断言、等待、捕获与子命令复用',
   assert.match(seq, /_sequence_step_kind\(st\)/)
   assert.match(seq, /step mixes several step kinds/)
   assert.match(seq, /accepted step keys/)
-  assert.match(seq, /_eval_expression\(a_expr, a_base_res\["base"\]\)/, 'assert 用 Expression 在当前场景上求值')
+  assert.match(seq, /_eval_expression\(a_expr, a_base_res\["base"\], vars\)/, 'assert 用 Expression 在当前场景上求值，并注入 store 变量')
   assert.match(seq, /"assertions": assertions/)
   assert.match(seq, /"vars": vars/)
   assert.match(seq, /stop_on_fail/)

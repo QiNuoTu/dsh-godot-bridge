@@ -53,6 +53,8 @@ func _dispatch_command(command: String, params: Dictionary) -> void:
 			await _cmd_eval(params)
 		"wait":
 			await _cmd_wait(params)
+		"wait_frames":
+			await _cmd_wait(params)
 		"quit":
 			_cmd_quit(params)
 		"pause_game":
@@ -304,7 +306,7 @@ func _dispatch_command(command: String, params: Dictionary) -> void:
 
 
 # --- Batch ---
-## @note Runs each {command, params} item in order inside one request and returns {success, count, results}; each result is that command's normal response plus its command name. Nested batch is rejected. Prefer commands=[...] on the godot_command tool, which calls this for you.
+## @note Runs each {command, params} item in order inside one request and returns {success, count, failed_count, failed_indices, results}; each result is that command's normal response plus its command name. The top-level success is false when any item has an error field or success:false (check failed_indices / failed_count instead of scanning every row); later items still run. Nested batch is rejected. Prefer commands=[...] on the godot_command tool, which calls this for you.
 func _cmd_batch(params: Dictionary) -> void:
 	var items: Variant = params.get("commands", null)
 	if not items is Array:
@@ -364,7 +366,25 @@ func _cmd_batch(params: Dictionary) -> void:
 			results.append(entry)
 	_current_command = "batch"
 	_unknown_keys = outer_unknown
-	_send_response({"success": true, "count": results.size(), "results": results})
+	var failed_indices: Array = []
+	for ri in results.size():
+		var rr: Variant = results[ri]
+		if not (rr is Dictionary):
+			continue
+		var row: Dictionary = rr
+		var row_err: Variant = row.get("error", null)
+		var row_failed: bool = row_err != null and str(row_err) != ""
+		if not row_failed and row.get("success", true) == false:
+			row_failed = true
+		if row_failed:
+			failed_indices.append(ri)
+	_send_response({
+		"success": failed_indices.is_empty(),
+		"count": results.size(),
+		"failed_count": failed_indices.size(),
+		"failed_indices": failed_indices,
+		"results": results,
+	})
 
 
 # --- Automation test sequence ---
@@ -436,8 +456,18 @@ func _validate_sequence_step(step: Dictionary, kind: String) -> String:
 		"eval":
 			if not (step["eval"] is String) or str(step["eval"]).strip_edges() == "":
 				return "eval must be a non-empty GDScript snippet string"
-			if step.has("store") and (not (step["store"] is String) or str(step["store"]).strip_edges() == ""):
-				return "store must be a non-empty variable name string"
+			if step.has("store"):
+				if not (step["store"] is String) or str(step["store"]).strip_edges() == "":
+					return "store must be a non-empty variable name string"
+				var store_name: String = str(step["store"])
+				var store_ok: bool = _eval_is_ident_start(store_name[0])
+				if store_ok:
+					for si in range(1, store_name.length()):
+						if not _eval_is_ident_char(store_name[si]):
+							store_ok = false
+							break
+				if not store_ok:
+					return "store must be a valid GDScript identifier (letters/digits/underscore, not starting with a digit), so assert/wait_until can reference it directly: %s" % store_name
 		"assert":
 			if not (step["assert"] is String) or str(step["assert"]).strip_edges() == "":
 				return "assert must be a non-empty GDScript expression string"
@@ -509,8 +539,8 @@ func _invoke_sequence_command(command: String, params: Dictionary) -> Dictionary
 ##   {"action": "jump", "pressed": true|false} — press/release an InputMap action
 ##   {"wait_frames": 30} / {"wait_physics_frames": 10} / {"wait_ms": 500} / {"wait_seconds": 0.5}
 ##   {"wait_until": "<GDScript expr>", "timeout_frames": 120} — poll expression until truthy; times out as a failed step
-##   {"eval": "return ...", "store": "name"} — run GDScript (same wrapper rules as eval); stores result in vars[name]
-##   {"assert": "destroyed_panels >= 5", "base_path": "/root/Game", "message": "..."} — evaluate a GDScript expression (base = current_scene unless base_path) and record pass/fail with value
+##   {"eval": "return ...", "store": "name"} — run GDScript (same wrapper rules as eval; store must be a valid identifier); stores result in vars[name], usable directly in later assert/wait_until expressions
+##   {"assert": "destroyed_panels >= 5", "base_path": "/root/Game", "message": "..."} — evaluate a GDScript expression (base = current_scene unless base_path) and record pass/fail with value; earlier eval `store` variables are available directly by name (e.g. {"assert": "hp > 0"}), and a missing method/property is reported as `method not found`/`property not found` with error_kind plus available_methods/available_properties
 ##   {"click": "/root/Main/Button"} or {"click": {"x": 100, "y": 200}} — same parameters as click
 ##   {"capture": true} / {"capture_frames": [10, 30, 60]} — save images into save_dir as <prefix>_s<step>_f<offset>.<ext>; capture_frames offsets are relative to that step; when the tree is paused they advance exact frames while staying paused
 ##   {"check_errors": true} — the plugin verifies no script/engine errors were captured during the whole sequence
@@ -635,9 +665,14 @@ func _cmd_run_sequence(params: Dictionary) -> void:
 					if not wu_base_res.get("ok", false):
 						wu_error = str(wu_base_res.get("error", "invalid base_path"))
 						break
-					var wu_ev: Dictionary = _eval_expression(wu_expr, wu_base_res["base"])
+					var wu_ev: Dictionary = _eval_expression(wu_expr, wu_base_res["base"], vars)
 					if not wu_ev.get("ok", false):
 						wu_error = str(wu_ev.get("error", "expression error"))
+						if wu_ev.has("hint"):
+							entry["hint"] = wu_ev["hint"]
+						for extra_wu in ["error_kind", "method", "property", "available_methods", "available_properties"]:
+							if wu_ev.has(extra_wu):
+								entry[extra_wu] = wu_ev[extra_wu]
 						break
 					wu_value = wu_ev.get("json", null)
 					if bool(wu_ev.get("value", false)):
@@ -677,10 +712,13 @@ func _cmd_run_sequence(params: Dictionary) -> void:
 				if not a_base_res.get("ok", false):
 					a_entry["error"] = str(a_base_res.get("error", "invalid base_path"))
 				else:
-					var a_ev: Dictionary = _eval_expression(a_expr, a_base_res["base"])
+					var a_ev: Dictionary = _eval_expression(a_expr, a_base_res["base"], vars)
 					a_entry["value"] = a_ev.get("json", null)
 					if not a_ev.get("ok", false):
 						a_entry["error"] = str(a_ev.get("error", "expression error"))
+						for extra_a in ["hint", "error_kind", "method", "property", "parameter_count", "available_methods", "available_properties"]:
+							if a_ev.has(extra_a):
+								a_entry[extra_a] = a_ev[extra_a]
 					elif bool(a_ev.get("value", false)):
 						a_passed = true
 				a_entry["passed"] = a_passed
@@ -696,6 +734,10 @@ func _cmd_run_sequence(params: Dictionary) -> void:
 				entry["value"] = a_entry["value"]
 				if a_entry.has("error"):
 					entry["error"] = a_entry["error"]
+				if a_entry.has("hint"):
+					entry["hint"] = a_entry["hint"]
+				if a_entry.has("error_kind"):
+					entry["error_kind"] = a_entry["error_kind"]
 			"click":
 				var c_raw: Variant = step["click"]
 				var cp: Dictionary = {}
