@@ -24,7 +24,7 @@ const CAPTURE_MAX_PENDING: int = 12
 const EVAL_MAX_SLOTS: int = 96
 
 
-const EVAL_HEADER: String = "extends Node\n\nvar __eval_scene: Node = null\n\nfunc execute():\n\tvar __result = null\n\t__result = await _run()\n\treturn __result\n\nfunc _run():\n"
+const EVAL_HEADER: String = "extends Node\n\nvar __eval_scene: Node = null\n\nvar scratch: Dictionary = {}\n\nfunc execute():\n\tvar __result = null\n\t__result = await _run()\n\treturn __result\n\nfunc _run():\n"
 
 
 const FREEZE_MODES: Array = ["inherit", "pausable", "when_paused", "always", "disabled"]
@@ -131,7 +131,7 @@ const PARAM_SETS: Dictionary = {
 	"canvas_draw": ["action", "color", "parent_path"],
 	"capture_on_event": ["base_path", "condition", "cooldown_frames", "format", "height", "max_captures", "node_path", "physics", "post_frames", "prefix", "quality", "region", "save_dir", "scale", "signal_name", "timeout_frames", "timeout_seconds", "width"],
 	"capture_on_event_poll": ["cancel", "remove", "token"],
-	"capture_sequence": ["columns", "compare", "count", "every", "format", "frames", "height", "interval", "layout", "max_height", "max_width", "physics", "pixel_tolerance", "prefix", "quality", "region", "save_dir", "scale", "sheet_path", "step", "width"],
+	"capture_sequence": ["columns", "compare", "count", "every", "format", "frames", "height", "interval", "layout", "max_height", "max_width", "physics", "pixel_tolerance", "prefix", "quality", "region", "reset_smoothing", "save_dir", "scale", "sheet_path", "step", "width"],
 	"change_scene": ["scene_path"],
 	"click": ["button", "node_path", "world_position", "x", "y"],
 	"clip": ["action", "fps", "interval_frames", "max_height", "max_width", "node_path", "post_frames", "pre_frames", "prime", "quality", "region", "save_path", "signal_name", "timeout_ms", "wait_ms"],
@@ -144,7 +144,7 @@ const PARAM_SETS: Dictionary = {
 	"disconnect_signal": ["method", "node_path", "signal_name", "target_path"],
 	"emit_signal": ["args", "node_path", "signal_name"],
 	"environment": ["action", "ambient_light_color", "ambient_light_energy", "background_color", "background_mode", "brightness", "contrast", "fog_density", "fog_enabled", "fog_light_color", "glow_bloom", "glow_enabled", "glow_intensity", "saturation", "ssao_enabled", "ssao_intensity", "ssao_radius", "ssr_enabled", "tonemap_mode"],
-	"eval": ["code"],
+	"eval": ["code", "lenient", "scratch", "scratch_clear"],
 	"find_nodes_by_class": ["class", "class_name", "root_path"],
 	"gamepad": ["device", "index", "type", "value"],
 	"get_node_info": ["node_path"],
@@ -193,7 +193,7 @@ const PARAM_SETS: Dictionary = {
 	"resource": ["action", "node_path", "path", "property"],
 	"rpc": ["action", "args", "channel", "method", "mode", "node_path", "sync"],
 	"run_sequence": ["format", "height", "prefix", "quality", "region", "save_dir", "scale", "steps", "stop_on_fail", "width"],
-	"screenshot": ["async", "compare_to", "format", "height", "max_height", "max_width", "pixel_tolerance", "probes", "quality", "region", "return_image", "save_path", "scale", "width"],
+	"screenshot": ["async", "compare_to", "format", "height", "max_height", "max_width", "pixel_tolerance", "probes", "quality", "region", "reset_smoothing", "return_image", "save_path", "scale", "width"],
 	"script": ["action", "node_path", "source"],
 	"scroll": ["amount", "direction", "x", "y"],
 	"serialize_state": ["action", "data", "max_depth", "node_path"],
@@ -494,6 +494,11 @@ var _profile_names: Dictionary = {}  # 命名性能基线 snapshot -> {summary, 
 
 
 var _eval_pool: Array = []
+
+
+## eval 的持久 scratch 字典：每次 eval 都挂在包装节点上（按引用共享），
+## 用户代码里直接读写 `scratch["key"]`，跨 eval 保留；新实例自动清空。
+var _eval_scratch: Dictionary = {}
 
 
 # --- Debug Draw ---

@@ -2,7 +2,7 @@
 extends "09_system_net.gd"
 
 # --- Screenshot ---
-## @note Pass save_path (absolute OS path or user://) to have the game write the image and return its path; missing parent directories are created. The godot_screenshot tool now defaults to disk-only output: it fills in a save_path (under <workspace>/.godot-bridge/shots/ when omitted) and return_image:false, returning only { success, path, width, height, format, bytes } with no base64/inline image; pass return_image:true explicitly to read the saved file back and attach an inline image block (max_width/max_height bound that image). Raw command calls without save_path still come back as base64 in data; return_image:false suppresses base64 and tells the plugin not to read the file back for inline display (requires save_path) — use it when a screenshot only needs to exist on disk. format: "png" (default) or "jpg"/"jpeg"; quality: 1-100 for jpg; region: {x, y, width, height} crops; width/height resize (one side keeps aspect), or scale: 0.5 etc.; async (default true) encodes/writes on a worker thread so the game keeps rendering instead of stalling the main thread. Captures at the end of the current rendered frame (no extra frozen frame). probes:[{x,y},...] (max 24) reads RGBA8 pixels from the source viewport image BEFORE crop/resize and returns probes:[{x,y,rgba:[r,g,b,a]}]. compare_to:"C:/path/ref.png" compares this capture against an earlier PNG/JPG and returns comparison:{changed_pixels, changed_ratio, mean_channel_delta, max_channel_delta}; pixel_tolerance (0-255, default 0) is the per-channel threshold above which a pixel counts as changed. With region, a full-viewport reference of the same source size is cropped to the same rectangle automatically.
+## @note Pass save_path (absolute OS path or user://) to have the game write the image and return its path; missing parent directories are created. CAMERA SMOOTHING: reset_smoothing (default true) calls reset_smoothing() on the active Camera2D when position/rotation smoothing is enabled before the frame is captured, so teleporting the player/camera does not yield a lagged frame; the reply flags camera_smoothing_reset:true (pass reset_smoothing:false to skip and get camera_smoothing_hint instead). The godot_screenshot tool now defaults to disk-only output: it fills in a save_path (under <workspace>/.godot-bridge/shots/ when omitted) and return_image:false, returning only { success, path, width, height, format, bytes } with no base64/inline image; pass return_image:true explicitly to read the saved file back and attach an inline image block (max_width/max_height bound that image). Raw command calls without save_path still come back as base64 in data; return_image:false suppresses base64 and tells the plugin not to read the file back for inline display (requires save_path) — use it when a screenshot only needs to exist on disk. format: "png" (default) or "jpg"/"jpeg"; quality: 1-100 for jpg; region: {x, y, width, height} crops; width/height resize (one side keeps aspect), or scale: 0.5 etc.; async (default true) encodes/writes on a worker thread so the game keeps rendering instead of stalling the main thread. Captures at the end of the current rendered frame (no extra frozen frame). probes:[{x,y},...] (max 24) reads RGBA8 pixels from the source viewport image BEFORE crop/resize and returns probes:[{x,y,rgba:[r,g,b,a]}]. compare_to:"C:/path/ref.png" compares this capture against an earlier PNG/JPG and returns comparison:{changed_pixels, changed_ratio, mean_channel_delta, max_channel_delta}; pixel_tolerance (0-255, default 0) is the per-channel threshold above which a pixel counts as changed. With region, a full-viewport reference of the same source size is cropped to the same rectangle automatically.
 func _cmd_screenshot(params: Dictionary) -> void:
 	var save_path: String = str(params.get("save_path", ""))
 	var return_image: bool = bool(params.get("return_image", true))
@@ -80,6 +80,7 @@ func _cmd_screenshot(params: Dictionary) -> void:
 		if not prepare.get("ok", false):
 			_send_response(prepare.get("payload", {"error": "invalid save_path"}))
 			return
+	var smoothing_info: Dictionary = _apply_camera_smoothing_safe(params.get("reset_smoothing", null))
 	await _await_rendered_frame()
 	var t0: int = Time.get_ticks_msec()
 	var grabbed: Dictionary = _grab_viewport_image(spec["grab"])
@@ -103,6 +104,8 @@ func _cmd_screenshot(params: Dictionary) -> void:
 	}
 	if fmt == "jpg":
 		payload["quality"] = quality
+	for smoothing_key in smoothing_info.keys():
+		payload[smoothing_key] = smoothing_info[smoothing_key]
 	if grabbed.has("region"):
 		payload["region"] = grabbed["region"]
 	if grabbed.has("resized_from"):
@@ -513,3 +516,34 @@ func _await_rendered_frame() -> void:
 	else:
 		await RenderingServer.frame_post_draw
 
+
+## 当前 viewport 上启用了位置/旋转平滑的 Camera2D 列表（通常 0 或 1 个）。
+func _active_smoothing_cameras() -> Array:
+	var cams: Array = []
+	var vp: Viewport = get_viewport()
+	if vp == null:
+		return cams
+	var cam: Camera2D = vp.get_camera_2d()
+	if cam != null and (cam.position_smoothing_enabled or cam.rotation_smoothing_enabled):
+		cams.append(cam)
+	return cams
+
+
+## 截图前处理相机平滑：默认重置，避免“瞬移玩家/相机后立刻截图”拿到滞后的平滑位置。
+## reset_smoothing:false 时不改动相机，只回 camera_smoothing_hint 提醒调用 reset_smoothing()。
+func _apply_camera_smoothing_safe(reset_raw: Variant = null) -> Dictionary:
+	var cams: Array = _active_smoothing_cameras()
+	if cams.is_empty():
+		return {}
+	var do_reset: bool = true if reset_raw == null else bool(reset_raw)
+	var paths: Array = []
+	for cam in cams:
+		paths.append(str(cam.get_path()))
+	if do_reset:
+		for cam in cams:
+			cam.reset_smoothing()
+		return {"camera_smoothing_reset": true, "smoothing_cameras": paths}
+	return {
+		"camera_smoothing_hint": "Camera2D smoothing was active (position_smoothing_enabled/rotation_smoothing_enabled); the capture may lag behind a teleported camera. Pass reset_smoothing:true (default) or call cam.reset_smoothing() before capturing.",
+		"smoothing_cameras": paths,
+	}

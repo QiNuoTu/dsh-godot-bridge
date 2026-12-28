@@ -2,7 +2,7 @@
 extends "14_input_keys.gd"
 
 # --- Eval: Execute arbitrary GDScript at runtime ---
-## @note Code is wrapped in `func _run():` — write `return <expr>` to get a value; a bare expression only yields null. Dictionary keys must be quoted: return {"need": 1}, not {need: 1}. Do not use `:=` on a Variant (dict.get(), array[i]): write `var x: Variant = ...` or plain `=`. Variables declared inside if/for/while are block-scoped. Space-only indentation is normalized to tabs automatically; genuinely mixed space+tab indentation is rejected. Single-line compound statements cannot contain `;` in eval: `if cond: return "a"; return b` puts BOTH returns inside the if body, so cond=false silently returns null — split the statements across lines or use a ternary `return "a" if cond else b` (the same applies to else/for/while). `$Path`, `self` and bare `get_node("...")` are resolved against current_scene (fallback /root); absolute `get_tree().root.get_node("/root/...")` also works. Runtime errors do not raise into eval; their backtrace appears in godot_get_debug_output (the plugin also attaches runtime_error when it captures it). Do not queue_free() a node while its _input/_process callback is still running — use call_deferred("queue_free") or free it afterward.
+## @note Code is wrapped in `func _run():` — write `return <expr>` to get a value; a bare expression only yields null. Dictionary keys must be quoted: return {"need": 1}, not {need: 1}. Lenient preprocessing (default; pass `lenient:false` to disable) compiles the snippet first and, if that fails, retries with `:=` rewritten to `=` (safe for Variant values such as dict.get()/array[i]) and Single-line `if/elif/else/for/while` with `;` split onto separate lines at the same indent (otherwise strict mode reports single_line_compound; use multiple lines or a ternary); applied fixes come back as `auto_fixed:true` plus `auto_fixes`. Variables declared inside if/for/while are block-scoped. Space-only indentation is normalized to tabs automatically; genuinely mixed space+tab indentation is rejected. A persistent `scratch` Dictionary lives on the game instance and is available in every eval as `scratch`: read/write `scratch["key"]` across evals; optional params `scratch:{...}` merge entries before running and `scratch_clear:true` empties it first; the reply lists non-empty `scratch_keys`. `$Path`, `self` and bare `get_node("...")` are resolved against current_scene (fallback /root); absolute `get_tree().root.get_node("/root/...")` also works. Runtime errors do not raise into eval; their backtrace appears in godot_get_debug_output (the plugin also attaches runtime_error when it captures it). Do not queue_free() a node while its _input/_process callback is still running — use call_deferred("queue_free") or free it afterward.
 func _cmd_eval(params: Dictionary) -> void:
 	if _local_debugger:
 		_send_response({"error": EVAL_DEBUGGER_REFUSAL, "diagnosis": "debugger-trap", "next": "run the code with godot_run_headless --script, or restart the instance without debug:true"})
@@ -12,26 +12,73 @@ func _cmd_eval(params: Dictionary) -> void:
 		_send_response({"error": "No code provided"})
 		return
 
-	# 单行复合语句里的分号会把后续语句全部吞进 if/for/while 体：先明确拒绝，
-	# 不再让 `if cond: return "a"; return b` 在 cond=false 时静默返回 null。
+	# 持久 scratch：先按需清空，再合并本次传入的键值（编译前处理，失败也保留合并结果）。
+	if bool(params.get("scratch_clear", false)):
+		_eval_scratch.clear()
+	var scratch_raw: Variant = params.get("scratch", null)
+	if scratch_raw != null:
+		if not (scratch_raw is Dictionary):
+			_send_response({"error": "scratch must be an object of key/value pairs", "accepted_type": "object"})
+			return
+		for scratch_key in (scratch_raw as Dictionary).keys():
+			_eval_scratch[str(scratch_key)] = (scratch_raw as Dictionary)[scratch_key]
+	var lenient: bool = bool(params.get("lenient", true))
 	var context_code: String = _eval_rewrite_context(code)
-	var inline_line: int = _eval_inline_compound_line(context_code)
-	if inline_line > 0:
-		var preview_source: String = EVAL_HEADER + _indent_code(context_code) + "\n"
-		var inline_fix: String = "Split the statements onto separate lines (put the second return on its own line) or use a ternary expression: return \"a\" if cond else b."
-		_send_response({
-			"error": "Single-line compound statement with ';' on line %d cannot be used in eval" % inline_line,
-			"error_kind": "single_line_compound",
-			"line_in_your_code": inline_line,
-			"user_code_start_line": _eval_user_start_line(preview_source),
-			"source_code": preview_source,
-			"eval_fix": inline_fix,
-			"hint": "GDScript treats every ';'-separated statement after `if cond:` as part of the inline body, so `if cond: return \"none\"; return x` returns null when cond is false. " + inline_fix,
-		})
-		return
-	# 包装壳固定用 tab 缩进；用户片段由 _indent_code 归一化缩进后接在 func _run(): 下。
-	var script_source: String = EVAL_HEADER + _indent_code(context_code) + "\n"
-	var slot: Dictionary = _eval_slot_for(script_source)
+
+	# 严格模式保留旧行为：单行复合语句里的分号会把后续语句全部吞进 if/for/while 体，
+	# 直接明确拒绝（默认宽松模式会尝试拆行后再编译）。
+	if not lenient:
+		var inline_line: int = _eval_inline_compound_line(context_code)
+		if inline_line > 0:
+			var preview_source: String = EVAL_HEADER + _indent_code(context_code) + "\n"
+			var inline_fix: String = "Split the statements onto separate lines (put the second return on its own line) or use a ternary expression: return \"a\" if cond else b."
+			_send_response({
+				"error": "Single-line compound statement with ';' on line %d cannot be used in eval" % inline_line,
+				"error_kind": "single_line_compound",
+				"line_in_your_code": inline_line,
+				"user_code_start_line": _eval_user_start_line(preview_source),
+				"source_code": preview_source,
+				"eval_fix": inline_fix,
+				"hint": "GDScript treats every ';'-separated statement after `if cond:` as part of the inline body, so `if cond: return \"none\"; return x` returns null when cond is false. " + inline_fix,
+			})
+			return
+
+	# 宽松预处理：原文先编译；失败后再尝试把 := 改成 =、把单行分号复合句拆成多行。
+	var original_source: String = EVAL_HEADER + _indent_code(context_code) + "\n"
+	var script_source: String = original_source
+	var lenient_res: Dictionary = {"code": context_code, "fixes": [], "split_lines": []}
+	if lenient:
+		lenient_res = _eval_lenient_source(code)
+	var lenient_code: String = str(lenient_res.get("code", code))
+	var lenient_context_code: String = _eval_rewrite_context(lenient_code)
+	var lenient_source: String = EVAL_HEADER + _indent_code(lenient_context_code) + "\n"
+	var fixes: Array = lenient_res.get("fixes", []) if lenient else []
+	var slot: Dictionary = {}
+	var auto_fixed: bool = false
+	var split_lines: Array = lenient_res.get("split_lines", []) if lenient else []
+	if lenient and not split_lines.is_empty():
+		# 单行 ';' 复合句本身通常能编译，但语义会把后续语句吞进 if 体：
+		# 直接采用拆行后的源码，避免运行出静默 null。
+		slot = _eval_slot_for(lenient_source)
+		script_source = lenient_source
+		if not slot.is_empty() and bool(slot.get("compiled", false)):
+			auto_fixed = true
+	elif lenient_source != original_source:
+		var original_slot: Dictionary = _eval_slot_for(original_source)
+		if not original_slot.is_empty() and bool(original_slot.get("compiled", false)):
+			slot = original_slot
+			fixes = []
+		else:
+			var lenient_slot: Dictionary = _eval_slot_for(lenient_source)
+			if not lenient_slot.is_empty() and bool(lenient_slot.get("compiled", false)):
+				slot = lenient_slot
+				script_source = lenient_source
+				auto_fixed = true
+			else:
+				slot = lenient_slot if not lenient_slot.is_empty() else original_slot
+				script_source = lenient_source
+	else:
+		slot = _eval_slot_for(original_source)
 	if slot.is_empty():
 		_send_response({"error": "All eval slots in use. Wait a frame, or release stored script references."})
 		return
@@ -57,19 +104,26 @@ func _cmd_eval(params: Dictionary) -> void:
 				hint += "; "
 			hint += "(%d) %s" % [i + 1, causes[i]]
 		hint += ". Your code starts at line %d of source_code." % start_line
-		_send_response({
+		var fail_payload: Dictionary = {
 			"error": "Failed to compile GDScript (error %d)" % err,
 			"error_code": err,
 			"user_code_start_line": start_line,
 			"source_code": script_source,
 			"hint": hint,
-		})
+		}
+		if lenient and lenient_code != context_code:
+			fail_payload["lenient_attempt"] = true
+			fail_payload["lenient_fixes_tried"] = fixes
+			fail_payload["lenient_code"] = lenient_code
+		_send_response(fail_payload)
 		return
 
 	var temp_node: Node = Node.new()
 	temp_node.set_script(slot["script"])
 	# $Path / self / bare get_node(...) 都落到当前场景（没有 current_scene 时退回 root）。
 	temp_node.set("__eval_scene", _eval_context_scene())
+	# 同一个 scratch 字典按引用共享：用户代码里的写入在下次 eval 仍可见。
+	temp_node.set("scratch", _eval_scratch)
 	# Allow eval to work even when game is paused
 	temp_node.process_mode = Node.PROCESS_MODE_ALWAYS
 	add_child(temp_node)
@@ -81,6 +135,14 @@ func _cmd_eval(params: Dictionary) -> void:
 	if is_instance_valid(temp_node):
 		temp_node.queue_free()
 	var payload: Dictionary = {"success": true, "result": _variant_to_json(result)}
+	if auto_fixed:
+		payload["auto_fixed"] = true
+		payload["auto_fixes"] = fixes
+		payload["auto_fixed_code"] = lenient_code
+	if not _eval_scratch.is_empty():
+		var scratch_keys: Array = _eval_scratch.keys()
+		scratch_keys.sort()
+		payload["scratch_keys"] = scratch_keys.slice(0, 64)
 	if result == null:
 		# 静默的 null 最误导：分不清「本来就算出 null」和「运行时报错被吞了」。
 		payload["note"] = "eval returned null. Either your code evaluated to null on purpose, or it hit a runtime error (null node path, missing property): GDScript errors do not propagate into eval, so the real backtrace is only in godot_get_debug_output. `$Path`, `self` and bare get_node(\"...\") target current_scene (fallback /root); for autoloads use get_tree().root.get_node(\"/root/...\")."
@@ -398,6 +460,193 @@ func _eval_inline_compound_line(code: String) -> int:
 				if trimmed.substr(k + 1).strip_edges() != "":
 					return li + 1
 	return -1
+
+
+## 宽松预处理：把 := 改为 =（对 Variant 安全），并把单行 if/for/while 里的 ';' 拆成多行。
+## 只在原文编译失败后作为候选尝试，返回实际应用的 fixes 供回执说明。
+func _eval_lenient_source(code: String) -> Dictionary:
+	var fixes: Array = []
+	var out: String = code.replace("\r\n", "\n").replace("\r", "\n")
+	var replaced: String = _eval_rewrite_colon_assign(out)
+	if replaced != out:
+		fixes.append("replaced ':=' with '=' (safe when the right side is a Variant such as dict.get()/array[i])")
+		out = replaced
+	var split_res: Dictionary = _eval_split_inline_compounds(out)
+	var split_lines: Array = split_res.get("lines", [])
+	if not split_lines.is_empty():
+		out = str(split_res.get("code", out))
+		var line_text: String = ""
+		for i in split_lines.size():
+			if i > 0:
+				line_text += ", "
+			line_text += str(split_lines[i])
+		fixes.append("split single-line compound statement(s) with ';' on line(s) %s into separate lines (statements after ';' now run outside the inline body)" % line_text)
+	return {"code": out, "fixes": fixes, "split_lines": split_lines}
+
+
+## 把字符串/注释之外的 `:=` 改成 `=`。字符串与注释逐字保留，不碰三元表达式或字典冒号。
+func _eval_rewrite_colon_assign(code: String) -> String:
+	var out: String = ""
+	var i: int = 0
+	var n: int = code.length()
+	var quote: String = ""
+	while i < n:
+		var c: String = code[i]
+		if quote != "":
+			if c == "\\" and i + 1 < n:
+				out += code.substr(i, 2)
+				i += 2
+				continue
+			if quote.length() == 3:
+				if code.substr(i, 3) == quote:
+					out += quote
+					i += 3
+					quote = ""
+					continue
+			elif c == quote:
+				quote = ""
+			out += c
+			i += 1
+			continue
+		if c == "#":
+			var end_i: int = code.find("\n", i)
+			if end_i < 0:
+				out += code.substr(i)
+				break
+			out += code.substr(i, end_i - i)
+			i = end_i
+			continue
+		if c == "\"" or c == "'":
+			var triple: String = c.repeat(3)
+			if code.substr(i, 3) == triple:
+				quote = triple
+				out += triple
+				i += 3
+			else:
+				quote = c
+				out += c
+				i += 1
+			continue
+		if c == ":" and i + 1 < n and code[i + 1] == "=":
+			out += "="
+			i += 2
+			continue
+		out += c
+		i += 1
+	return out
+
+
+## 把一行里的字符串与注释替换成等长空白，保留原字符下标，供分号/冒号扫描使用。
+func _eval_mask_line(line: String, quote_in: String) -> Dictionary:
+	var quote: String = quote_in
+	var masked: String = ""
+	var i: int = 0
+	var n: int = line.length()
+	while i < n:
+		var c: String = line[i]
+		if quote != "":
+			if c == "\\":
+				masked += "  "
+				i += 2
+				continue
+			if quote.length() == 3:
+				if line.substr(i, 3) == quote:
+					masked += "   "
+					i += 3
+					quote = ""
+					continue
+			elif c == quote:
+				masked += " "
+				i += 1
+				quote = ""
+				continue
+			masked += " "
+			i += 1
+			continue
+		if c == "#":
+			masked += " ".repeat(n - i)
+			break
+		if c == "\"" or c == "'":
+			var triple: String = c.repeat(3)
+			if line.substr(i, 3) == triple:
+				quote = triple
+				masked += "   "
+				i += 3
+			else:
+				quote = c
+				masked += " "
+				i += 1
+			continue
+		masked += c
+		i += 1
+	return {"masked": masked, "quote": quote, "entered": quote_in != ""}
+
+
+## 把单行复合语句 `if cond: a; b` 拆成 `if cond: a` 与下一行同缩进的 `b`。
+## 只在宽松模式下使用；返回新代码与实际拆分的原始行号（1-based）。
+func _eval_split_inline_compounds(code: String) -> Dictionary:
+	var lines: PackedStringArray = code.split("\n")
+	var out_lines: Array = []
+	var changed_lines: Array = []
+	var quote: String = ""
+	var kw_re: RegEx = RegEx.new()
+	kw_re.compile("^(?:if|elif|else|for|while)\\b")
+	for li in lines.size():
+		var line: String = lines[li]
+		var mask_res: Dictionary = _eval_mask_line(line, quote)
+		var masked: String = str(mask_res.get("masked", ""))
+		var entered_in_quote: bool = bool(mask_res.get("entered", false))
+		quote = str(mask_res.get("quote", ""))
+		if entered_in_quote:
+			out_lines.append(line)
+			continue
+		var indent_len: int = 0
+		while indent_len < line.length() and (line[indent_len] == " " or line[indent_len] == "\t"):
+			indent_len += 1
+		var trimmed: String = masked.substr(indent_len).strip_edges()
+		if trimmed == "" or kw_re.search(trimmed) == null:
+			out_lines.append(line)
+			continue
+		var depth: int = 0
+		var colon_at: int = -1
+		for j in range(indent_len, masked.length()):
+			var ch: String = masked[j]
+			if ch == "(" or ch == "[" or ch == "{":
+				depth += 1
+			elif ch == ")" or ch == "]" or ch == "}":
+				depth -= 1
+			elif ch == ":" and depth == 0:
+				colon_at = j
+				break
+		if colon_at < 0 or masked.substr(colon_at + 1).strip_edges() == "":
+			out_lines.append(line)
+			continue
+		var cuts: Array = []
+		depth = 0
+		for k in range(colon_at + 1, masked.length()):
+			var ch2: String = masked[k]
+			if ch2 == "(" or ch2 == "[" or ch2 == "{":
+				depth += 1
+			elif ch2 == ")" or ch2 == "]" or ch2 == "}":
+				depth -= 1
+			elif ch2 == ";" and depth == 0:
+				if masked.substr(k + 1).strip_edges() != "":
+					cuts.append(k)
+		if cuts.is_empty():
+			out_lines.append(line)
+			continue
+		var indent: String = line.left(indent_len)
+		var first: String = line.substr(0, int(cuts[0])).strip_edges(false, true)
+		out_lines.append(first)
+		var prev: int = int(cuts[0]) + 1
+		for ci in cuts.size():
+			var cut_end: int = int(cuts[ci + 1]) if ci + 1 < cuts.size() else line.length()
+			var segment: String = line.substr(prev, cut_end - prev).strip_edges()
+			if segment != "":
+				out_lines.append(indent + segment)
+			prev = cut_end + 1
+		changed_lines.append(li + 1)
+	return {"code": "\n".join(PackedStringArray(out_lines)), "lines": changed_lines}
 
 
 func _cmd_script(params: Dictionary) -> void:

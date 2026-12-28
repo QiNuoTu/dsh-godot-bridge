@@ -12,6 +12,7 @@ import { contextOptions, baseline, collectContext, shortenContext } from './fail
 import { checkAction, planFields, conditionFields } from './plan-actions.mjs'
 import { failed } from './output.mjs'
 import { inside, relativeResource } from './workspace-paths.mjs'
+import { estimatePlanTimeoutMs } from './timeouts.mjs'
 
 const ajv = { compile: compileSchema, errorsText: (errors, opts) => schemaErrorsText({ errors }, opts?.dataVar || 'plan') }
 const object = (properties, required = []) => ({ type: 'object', properties, required, additionalProperties: false })
@@ -242,7 +243,7 @@ export async function runPlan(hooks, params, options = {}) {
   }
   const { plan: p, id, dir, reportFile, context } = await prepare(hooks, params, options.projectPath)
   if (params.dry_run || p.dry_run) return previewPlan(p)
-  const budget = p.timeout_ms ?? options.timeout_ms ?? 50000
+  const budget = p.timeout_ms ?? options.timeout_ms ?? estimatePlanTimeoutMs(p)
   const timeout = AbortSignal.timeout(budget)
   const control = options.signal ? AbortSignal.any([options.signal, timeout]) : timeout
   const report = { success: true, run_id: id, passed: 0, total: p.steps.length, steps: [], report_path: reportFile }

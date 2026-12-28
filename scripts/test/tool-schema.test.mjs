@@ -126,7 +126,7 @@ function allToolOpts() {
 
 test('全部工具的参数与输出 schema 均可被 DSH 0.3 defineTool 编译', () => {
   const tools = allToolOpts()
-  assert.equal(tools.length, 14)
+  assert.equal(tools.length, 16)
   for (const opt of tools) {
     assert.doesNotThrow(() => parameterSchemaSpecToJsonSchema(toParameterMap(opt)), `${opt.name} 参数 schema 不符合 DSH 0.3 ParameterSchemaSpec`)
     assert.doesNotThrow(() => compileValue({ type: 'object', additionalProperties: true }, 'output'), `${opt.name} 输出 schema`)

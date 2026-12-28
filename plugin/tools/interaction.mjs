@@ -10,6 +10,7 @@ import { existsSync } from 'node:fs'
 import { basename, dirname, extname, isAbsolute, join } from 'node:path'
 import { classifyProbe, evalTimeoutResult } from '../debug-guard.mjs'
 import { lookupCommand } from '../lib/command-spec.mjs'
+import { readCheatsheet } from '../lib/cheatsheet.mjs'
 import { COMMANDS, GODOT_PATH_GUIDANCE, HEADLESS_OPS, PORT } from '../lib/constants.mjs'
 import {
   getSection,
@@ -21,6 +22,7 @@ import {
 } from '../lib/godot-format.mjs'
 import { Output, validateOutput, failed as resultFailed, truncate } from '../lib/output.mjs'
 import { runPlan } from '../lib/plan-runner.mjs'
+import { adaptiveTimeoutMs, estimateBatchTimeoutMs } from '../lib/timeouts.mjs'
 import { clipText, parseValidateReport } from '../lib/validate-report.mjs'
 import { engineWriter, godot, setGodot } from '../lib/state.mjs'
 
@@ -178,14 +180,14 @@ function userLineFromParseError(parseError, userCodeStartLine) {
  *   - 字典字面量键没加引号：{need: 1} → {"need": 1}
  *   - 对 Variant 用 := 推断类型：var x := dict.get("k")
  */
-function evalFixHints(code, message) {
+export function evalFixHints(code, message) {
   const fixes = []
   const src = String(code || '')
   const msg = String(message || '')
   const declaredMatch = msg.match(/Identifier\s+"?([A-Za-z_]\w*)"?\s+not declared/i)
   const declared = declaredMatch ? declaredMatch[1] : ''
   const unquoted = []
-  const re = /([{,]\s*)([A-Za-z_]\w*)\s*:/g
+  const re = /([{,}\s]*)([A-Za-z_]\w*)\s*:/g
   let hit
   while ((hit = re.exec(src)) !== null) {
     if (!unquoted.includes(hit[2])) unquoted.push(hit[2])
@@ -196,7 +198,19 @@ function evalFixHints(code, message) {
     fixes.push('If that identifier is a dictionary key, quote it: {"' + unquoted[0] + '": ...}.')
   }
   if (/infer|Variant/i.test(msg) && /:=/.test(src)) {
-    fixes.push('Do not use := when the right side is a Variant (dict.get(), array[i]): write `var x: Variant = ...` or plain `var x = ...`.')
+    fixes.push('Do not use := when the right side is a Variant (dict.get(), array[i]): write `var x: Variant = ...` or plain `var x = ...` (lenient preprocessing also retries with := rewritten to =).')
+  }
+  if (/Expected\s+['"]?:['"]?/i.test(msg) || /expected colon/i.test(msg)) {
+    fixes.push("Missing ':' after an if/elif/else/for/while/function header or match branch.")
+  }
+  if (/Unclosed\s*["'`]?[\(\[\{]|Expected closing|Expected '\\?[\)\]\}]'|Unmatched/i.test(msg)) {
+    fixes.push('Unbalanced brackets/parentheses/quotes: check that every ( [ { has its matching ) ] } and every string is closed.')
+  }
+  if (/Expected end of statement/i.test(msg) && !/Expected\s+['"]?:['"]?/i.test(msg)) {
+    fixes.push("Check for a missing ':' or a misplaced operator before the end of the line.")
+  }
+  if (/Mixed use of tabs and spaces/i.test(msg)) {
+    fixes.push('Indentation mixes tabs and spaces; use spaces-only (normalized automatically) or tabs-only consistently.')
   }
   return fixes
 }
@@ -259,9 +273,13 @@ function decorateResponse(rt, command, params, resp, parseError, timeoutMs, runt
   return resp
 }
 
-/** 单条命令的超时：params.timeout 是游戏侧上限，客户端留 3 秒回包余量。 */
-function effectiveTimeout(params, baseTimeout) {
-  let timeoutMs = Number(baseTimeout) > 0 ? Number(baseTimeout) : 15000
+/**
+ * 单条命令的超时：显式 timeout_ms 优先；未传时按命令类型自适应
+ * （eval 按片段规模/await/循环，batch 按条目数），普通命令 15s 基线。
+ * params.timeout 是游戏侧上限，客户端再留 3 秒回包余量。
+ */
+function effectiveTimeout(params, baseTimeout, command) {
+  let timeoutMs = Number(baseTimeout) > 0 ? Number(baseTimeout) : adaptiveTimeoutMs(command, params)
   const innerTimeout = Number(params && params.timeout)
   if (Number.isFinite(innerTimeout) && innerTimeout > 0) {
     timeoutMs = Math.max(timeoutMs, Math.round(innerTimeout * 1000) + 3000)
@@ -319,6 +337,10 @@ export function inferCommandTimeout(command, params) {
   }
   if (command === 'step_frames') {
     return Math.max(0, Number(p.frames) || 1) * 40 + 10000
+  }
+  if (command === 'wait' || command === 'wait_frames') {
+    const frameCount = Math.max(1, Number(p.frames ?? p.wait_frames) || 1)
+    return frameCount * 40 + 10000
   }
   if (command === 'run_sequence') {
     return estimateSequenceMs(p.steps) + 15000
@@ -477,7 +499,7 @@ async function screenshotSeriesByTime(rt, p, count, savePath, timeoutMs, signal)
     if (i > 0) await sleepAbortable(interval, signal)
     const file = base + '-' + String(i + 1).padStart(3, '0') + ext
     const single = { save_path: file, return_image: false }
-    for (const k of ['format', 'quality', 'region', 'width', 'height', 'scale', 'max_width', 'max_height', 'probes', 'pixel_tolerance']) {
+    for (const k of ['format', 'quality', 'region', 'width', 'height', 'scale', 'max_width', 'max_height', 'probes', 'pixel_tolerance', 'reset_smoothing']) {
       if (p[k] !== undefined) single[k] = p[k]
     }
     const r = await executeSingleCommand(rt, 'screenshot', single, timeoutMs, signal)
@@ -547,7 +569,7 @@ async function executeScreenshotCommand(rt, params, timeoutMs, signal, exec) {
       compare: p.compare === true,
       frames: targets,
     }
-    for (const k of ['quality', 'region', 'width', 'height', 'scale', 'max_width', 'max_height', 'columns', 'pixel_tolerance']) {
+    for (const k of ['quality', 'region', 'width', 'height', 'scale', 'max_width', 'max_height', 'columns', 'pixel_tolerance', 'reset_smoothing']) {
       if (p[k] !== undefined) cap[k] = p[k]
     }
     if (Number(p.step_frames) > 0) cap.step = true
@@ -603,7 +625,7 @@ async function executeScreenshotCommand(rt, params, timeoutMs, signal, exec) {
 
   // 单帧：直接透传我们的 screenshot 命令（支持 format/quality/region/width/height/scale/probes/compare_to）。
   const single = {}
-  for (const k of ['save_path', 'return_image', 'format', 'quality', 'region', 'width', 'height', 'scale', 'max_width', 'max_height', 'async', 'probes', 'compare_to', 'pixel_tolerance']) {
+  for (const k of ['save_path', 'return_image', 'format', 'quality', 'region', 'width', 'height', 'scale', 'max_width', 'max_height', 'async', 'reset_smoothing', 'probes', 'compare_to', 'pixel_tolerance']) {
     if (p[k] !== undefined) single[k] = p[k]
   }
   const ext = typeof single.save_path === 'string' ? extname(single.save_path).toLowerCase() : ''
@@ -705,7 +727,7 @@ async function executeSingleMode(rt, args, exec) {
   if (command !== 'test' && !COMMANDS.includes(command)) {
     return { error: 'Unknown command: ' + command + '. Run godot_command_spec.' }
   }
-  const timeoutMs = Math.max(effectiveTimeout(params, args.timeout_ms), inferCommandTimeout(command, params))
+  const timeoutMs = Math.max(effectiveTimeout(params, args.timeout_ms, command), inferCommandTimeout(command, params))
   if (command === 'profile' && (params.action === 'sample' || params.action === undefined)) {
     return await executeProfileCommand(rt, params, timeoutMs, exec.signal)
   }
@@ -718,9 +740,9 @@ async function executeBatchMode(rt, args, exec) {
   if (normalized.error) return { error: normalized.error }
   const items = normalized.items
   if (items.length > 64) return { error: 'A batch allows at most 64 commands. Split into separate calls.' }
-  let timeoutMs = Number(args.timeout_ms) > 0 ? Number(args.timeout_ms) : 15000
+  let timeoutMs = Number(args.timeout_ms) > 0 ? Number(args.timeout_ms) : estimateBatchTimeoutMs(items)
   for (const item of items) {
-    timeoutMs = Math.max(timeoutMs, effectiveTimeout(item.params, timeoutMs), inferCommandTimeout(item.command, item.params))
+    timeoutMs = Math.max(timeoutMs, effectiveTimeout(item.params, 0, item.command), inferCommandTimeout(item.command, item.params))
   }
   // 批量里的 screenshot 也按默认落盘处理：否则每一行都会把 base64 塞进同一个回包。
   for (const item of items) {
@@ -786,7 +808,7 @@ export function createInteractionTools(defineTool, rt) {
   return [
     defineTool({
       name: 'godot_command',
-      description: 'Send a command to the running game through its interaction server (auto-starts the derivable project when nothing answers, same as godot_run_project). Returns the game response JSON verbatim; relative project_path values resolve against the workspace root. BATCH: pass commands=[{command, params}, ...] (or command names) to run several commands in ONE tool call and ONE round trip; returns {success, count, failed_count, failed_indices, results:[{command, ...response}, ...]} in order; overall success is false when any row has error or success:false. `wait_frames` is accepted as an alias of `wait` (both take frames). For an unfamiliar command run godot_command_spec first: it gives that command\'s actions and parameter keys, and a misspelled key comes back with warnings plus accepted_keys. eval wraps your snippet in `func _run():` and returns its value - write `return expr` (a bare expression only produces null). In eval GDScript: quote dictionary keys ({"need": 1}, not {need: 1}); do not use `:=` on a Variant (dict.get()/array[i]) - write `var x: Variant = ...` or plain `=`; if/for/while declare block-scoped variables; `$Path`, `self` and bare get_node("...") resolve against current_scene (fallback /root), and absolute get_tree().root.get_node("/root/...") still works; do not put `;` after a single-line if/for/while (`if cond: return a; return b` puts both returns in the if body - split lines or use a ternary). eval runtime errors (including a null result) are scraped from engine stderr and attached as runtime_error(s) with a hint; do not queue_free() a node while its _input/_process callback is running - defer it. click accepts node_path (Control centre or Node3D unprojected position) or world_position instead of guessed 3D screen x/y; click sends a full press -> held mouse-motion (button_mask set) -> release sequence across frames so motion-based paint/drawing handlers fire, while mouse_drag interpolates press -> steps motions -> release for actual travel. key_press `key` is a one-frame tap (auto-released); to hold use `action` + pressed; if a UI handler ignores a key try route:"viewport" or the matching action. await_signal registers a listener and returns a token you poll with await_signal_poll - it does not block. FRAME/TIME CONTROL: pause_game freezes the tree; step_frames advances exact frames deterministically (physics:true for physics ticks); capture_sequence saves exact frame offsets (frames:[0,3,6] or count+every) to save_dir (auto-steps while paused); record_video saves frames as an image sequence + manifest; capture_on_event saves screenshots when a condition expression or node signal fires, then poll capture_on_event_poll; run_sequence executes a scripted test sequence with keys/waits/eval/click/assert/wait_until/capture_frames/check_errors in one call; screenshot defaults to disk-only output: when save_path is omitted it writes under <workspace>/.godot-bridge/shots/ and returns only lightweight {path,width,height,format,bytes} metadata (no base64, no inline image; return_image:false is the default; batch rows behave the same); pass return_image:true (optionally with max_width/max_height) to attach an inline image, and supports format:"jpg", quality, region, width/height/scale; get_scene_tree supports root_path, max_depth, type_filter, name_filter, summary and changes_only; profile samples per-frame performance and exports JSON/CSV (save_path); ui_regions registers/queries/clicks semantic UI regions for custom-drawn HUDs; quit asks the game to exit gracefully (NOTIFICATION_WM_CLOSE_REQUEST cleanup). Never launch Godot via pwsh/bash (signal 11); use godot_run_project, and call godot_stop_project when the development round is finished (it reports exit_report with leaks/errors). OUTPUT CONTROL: detail (compact|summary|verbose), results (batch: all|failures|changes|essential), keep_indices, max_chars (default 65536) and page ({path,limit,offset} then {cursor,offset,limit} to page arrays without re-running commands). TEST PLANS: command:"test" with params {steps|plan_path, parameters, blocks, launch, dry_run, failure_context, save_plan, report_path, artifacts_dir, timeout_ms} runs a Node-side regression plan (steps: command, assert, visual, validate_script, restart) and writes report.json plus artifacts; dry_run validates statically.',
+      description: "Send a game command through the interaction server (auto-starts the project when nothing answers). BATCH: commands=[{command, params}, ...] (or command names) runs several commands in ONE tool call and ONE round trip, returning {success, count, failed_count, failed_indices, results}; overall success is false when any row has error or success:false. wait_frames is an alias of wait. For an unfamiliar command call godot_command_spec first: it returns that command's actions, keys and enums, and a misspelled key comes back with warnings plus accepted_keys; godot_command_spec({cheatsheet:true}) returns the compact cheat sheet. Shortcuts: godot_eval (GDScript with persistent scratch), godot_wait_frames, godot_screenshot. eval wraps code in `func _run()`: write `return expr`; lenient preprocessing auto-fixes `:=` on Variant values and single-line `if cond: a; b`; quote dict keys; $Path/self/get_node resolve to current_scene. Output control: detail, results (batch: all|failures|changes|essential), keep_indices, max_chars, page. command:\"test\" runs a Node-side test plan. timeout_ms defaults adapt to eval size, batch length and test steps.",
       properties: {
         command: { type: 'string', enum: COMMANDS, description: 'Command to execute in the game (omit when using commands). command:"test" runs a Node-side test plan (params: steps or plan_path).' },
         params: { type: 'object', additionalProperties: true, description: 'Command parameters as documented for that command (node_path, property, code, x/y, etc.). For command:"test": plan options {steps|plan_path, parameters, blocks, launch, dry_run, failure_context, save_plan, report_path, artifacts_dir, timeout_ms}.' },
@@ -795,7 +817,7 @@ export function createInteractionTools(defineTool, rt) {
           items: { type: 'object', additionalProperties: true },
           description: 'Batch: several {command, params} items run in order in one call (max 64). Each result is that command\'s normal response plus its command name.',
         },
-        timeout_ms: { type: 'number', description: 'Timeout in ms for the whole call (default 15000; test plans default 50000; screenshot/eval/await_signal or a batch with slow steps may need more)' },
+        timeout_ms: { type: 'number', description: 'Optional socket timeout in ms for the whole call. Default is adaptive: eval scales with snippet size/awaits, batch with command count, test plans with step count; plain commands use 15000.' },
         project_path: { type: 'string', description: 'Godot project path to start when no game is running (default: session workspace if it holds project.godot; relative values resolve against it)' },
         detail: { type: 'string', enum: ['compact', 'summary', 'verbose'], description: 'Output detail: compact (default; recurring hints shown once), summary (shortens results and trims ids), verbose (keeps all hints).' },
         results: { type: 'string', enum: ['all', 'failures', 'changes', 'essential'], description: 'Batch only: keep all rows (default), failures/warnings only, only changed get_* reads, or essential rows (failures + reads that changed).' },
@@ -803,7 +825,7 @@ export function createInteractionTools(defineTool, rt) {
         page: { type: 'object', additionalProperties: false, description: 'Array pagination without re-running: first {path:"result.items", limit, offset} caches the array for 5 minutes; next provide only {cursor, offset, limit}.', properties: { path: { description: 'Array location as a path string like "result.items" or an array of keys/indices like ["result", "items", 0].', oneOf: [{ type: 'string' }, { type: 'array', items: { oneOf: [{ type: 'string' }, { type: 'number' }] } }] }, cursor: { type: 'string' }, offset: { type: 'number' }, limit: { type: 'number' } } },
         max_chars: { type: 'number', description: 'Budget in characters for the JSON result (default 65536, min 1024). Oversized results return truncated:true with alerts and preview instead of flooding context.' },
       },
-      timeoutMs: 120000,
+      timeoutMs: 300000,
       runtime: true,
       runtimeCheck: (args) => !(args && args.command === 'test' && args.commands === undefined),
       async execute(args, exec) {
@@ -841,14 +863,66 @@ export function createInteractionTools(defineTool, rt) {
     }),
 
     defineTool({
+      name: 'godot_eval',
+      description: 'Run a GDScript snippet inside the running game (shortcut for godot_command eval). Wrapped in `func _run()`: write `return expr` for the result. Lenient preprocessing auto-fixes `:=` on Variant values and single-line `if cond: a; b` (reply `auto_fixed`). `$Path`/`self`/bare get_node resolve to current_scene. Persistent `scratch` Dictionary survives across evals: `scratch["key"] = value` / `return scratch["key"]`; pass `scratch:{...}` to merge keys or `scratch_clear:true` to empty it. Compile/runtime errors return parse_error/runtime_error plus hints.',
+      required: ['code'],
+      properties: {
+        code: { type: 'string', description: 'GDScript snippet; use `return expr` to return a value. Dictionary keys must be quoted.' },
+        scratch: { type: 'object', additionalProperties: true, description: 'Optional key/value pairs merged into the persistent `scratch` dictionary before running.' },
+        scratch_clear: { type: 'boolean', description: 'Clear the persistent scratch dictionary before merging scratch/running.' },
+        lenient: { type: 'boolean', description: 'Default true: retry with `:=`→`=` and single-line `;` statements split onto lines if the snippet fails to compile. false keeps strict rejection.' },
+        timeout_ms: { type: 'number', description: 'Optional timeout override in ms; default scales with snippet size, awaits and loops (base 15s).' },
+        project_path: { type: 'string', description: 'Godot project path to start when no game is running (default: session workspace if it holds project.godot).' },
+      },
+      timeoutMs: 300000,
+      runtime: true,
+      async execute(args, exec) {
+        if (typeof args.code !== 'string' || args.code.trim() === '') return { error: 'code is required: pass a GDScript snippet such as "return 1"' }
+        if (args.scratch !== undefined && args.scratch !== null && (typeof args.scratch !== 'object' || Array.isArray(args.scratch))) {
+          return { error: 'scratch must be an object of key/value pairs' }
+        }
+        const params = { code: args.code }
+        if (args.scratch && typeof args.scratch === 'object' && !Array.isArray(args.scratch)) params.scratch = args.scratch
+        if (typeof args.scratch_clear === 'boolean') params.scratch_clear = args.scratch_clear
+        if (args.lenient === false) params.lenient = false
+        return await executeSingleMode(rt, { command: 'eval', params, project_path: args.project_path, timeout_ms: args.timeout_ms }, exec)
+      },
+    }),
+
+    defineTool({
+      name: 'godot_wait_frames',
+      description: 'Advance N frames in the running game (shortcut for godot_command wait_frames). Default render frames; pass frame_type:"physics" (or physics:true) for physics ticks. Useful between eval that changes state/camera and godot_screenshot.',
+      required: ['frames'],
+      properties: {
+        frames: { type: 'number', description: 'Number of frames to wait (0..100000).' },
+        frame_type: { type: 'string', enum: ['render', 'physics'], description: 'render (default) waits process frames; physics waits physics frames.' },
+        physics: { type: 'boolean', description: 'Alias for frame_type:"physics".' },
+        timeout_ms: { type: 'number', description: 'Optional timeout override in ms; default scales with frames.' },
+        project_path: { type: 'string', description: 'Godot project path to start when no game is running (default: session workspace if it holds project.godot).' },
+      },
+      timeoutMs: 180000,
+      runtime: true,
+      async execute(args, exec) {
+        const frames = Number(args.frames)
+        if (!Number.isFinite(frames) || frames < 0 || frames > 100000) return { error: 'frames must be a number 0..100000' }
+        const params = { frames: Math.floor(frames) }
+        if (args.frame_type === 'physics' || args.frame_type === 'render') params.frame_type = args.frame_type
+        if (typeof args.physics === 'boolean') params.physics = args.physics
+        return await executeSingleMode(rt, { command: 'wait_frames', params, project_path: args.project_path, timeout_ms: args.timeout_ms }, exec)
+      },
+    }),
+
+    defineTool({
       name: 'godot_command_spec',
-      description: 'Look up godot_command actions and parameter keys instead of guessing them. Static lookup - no game needed - and it returns only the slice you ask for. No arguments lists every command; command=<name> gives that command\'s actions, top-level keys and enums; add action=<name> for that branch\'s keys. Pass commands=[...] to resolve several in ONE call (max 12) instead of one round trip each.',
+      description: "Look up godot_command actions, parameter keys and enums instead of guessing. Static lookup - no game needed - returning only the slice you ask for. No arguments lists every command; command=<name> gives that command's actions, top-level keys, enums and notes; add action=<name> for that branch's keys. Pass commands=[...] to resolve up to 12 in ONE call. cheatsheet:true returns the compact one-page cheat sheet (common loop, eval/scratch, screenshots, timeouts).",
       properties: {
         command: { type: 'string', description: 'Command name, e.g. get_scene_tree, click, play_animation. Omit to list all commands.' },
         action: { type: 'string', description: 'Action name, for commands that dispatch on `action` (e.g. play_animation with play/stop/pause). Omit for the command-level view.' },
         commands: { type: 'array', items: { type: 'string' }, description: 'Several command names at once (max 12). Returns { commands: { <name>: { actions, keys } } }.' },
+        cheatsheet: { type: 'boolean', description: 'Return the compact one-page cheat sheet (markdown) instead of command slices.' },
       },
       async execute(args) {
+        if (args.cheatsheet === true) return { cheatsheet: readCheatsheet() }
         const list = Array.isArray(args.commands)
           ? args.commands.filter((c) => typeof c === 'string' && c.length > 0)
           : []
@@ -863,7 +937,7 @@ export function createInteractionTools(defineTool, rt) {
 
     defineTool({
       name: 'godot_screenshot',
-      description: "Capture the game viewport and save it to disk. DEFAULT IS DISK-ONLY: the image is written to a file and the result is lightweight metadata { success, path, resolved_path?, width, height, format, bytes, return_image:false, disk_only:true } - no base64 in the JSON and no inline image block, keeping long debugging runs inside the output budget. If save_path is omitted, a fresh path under <workspace>/.godot-bridge/shots/ is chosen automatically (user://shots/ when no workspace is available); missing parent directories are created automatically, and errors name the Godot error + hint instead of a bare error 7. Pass save_path (absolute OS path or user://) to choose the file. VISUAL INSPECTION IS OPT-IN: pass return_image:true to read the saved file back and attach it as an inline image block the model can look at (when the host attachment service is available; the JSON also carries an image ref) - with return_image:true the saved file is still read back and attached inline. Keep return_image:false (the default) when you only need the path: it keeps files on disk only and skips inline attachment/base64, which is what you want for large files or multi-step runs; pair return_image:true with max_width/max_height to bound context cost. Options: format \"png\" (default) or \"jpg\"/\"jpeg\"; quality 1-100; region {x,y,width,height} crops; width/height resize (one side preserves aspect) or scale; max_width/max_height bound the saved image (aspect preserved, useful with inline images); async (default true) writes on worker threads. Multi-frame: count 1-32 with interval_frames/step_frames/delay_frames (or interval_ms for wall-time spacing) saves a series (always disk-only files); layout:\"sheet\" combined with columns builds a contact sheet; compare:true compares first vs last; frames array lists every file. probes:[{x,y}] samples source RGBA8; compare_to compares against an earlier PNG/JPG (pixel_tolerance 0-255; returns changed_pixels/changed_ratio/mean_channel_delta/max_channel_delta). Relative project_path values resolve against the workspace root. If no game is answering, automatically starts the derivable Godot project first.",
+      description: "Capture the game viewport to disk. DEFAULT IS DISK-ONLY: returns lightweight metadata {success, path, resolved_path?, width, height, format, bytes, return_image:false, disk_only:true}; no base64 and no inline image block. If save_path is omitted a fresh path under <workspace>/.godot-bridge/shots/ is chosen (user://shots/ fallback); missing directories are created. VISUAL INSPECTION IS OPT-IN: pass return_image:true to read the saved file back and attach it as an inline image block (with return_image:true the saved file is still read back and attached inline) - pair with max_width/max_height to bound context cost. Keep return_image:false (default) for large files and multi-step runs: path only, no inline attachment. Options: save_path, format png/jpg, quality, region, width/height/scale, max_width/max_height, async, probes, compare_to, pixel_tolerance; multi-frame count/interval_frames/step_frames/delay_frames/interval_ms/layout:\"sheet\"/columns/compare; reset_smoothing (default true) resets active Camera2D smoothing before capture so teleports are not lagged (false returns a hint). Relative project_path resolves against the workspace; starts the project if none answers. Full keys: godot_command_spec({command:\"screenshot\"}).",
       imageOutput: true,
       properties: {
         save_path: { type: 'string', description: 'Absolute OS path or a user:// path for the image (e.g. C:/tmp/shots/shot.png). Optional: when omitted a path under <workspace>/.godot-bridge/shots/ is generated automatically (user://shots/ if no workspace). Missing parent directories are created by the game. With multi-frame captures this is the base path; series files are written next to it.' },
@@ -877,6 +951,7 @@ export function createInteractionTools(defineTool, rt) {
         max_height: { type: 'number', description: 'Bound the saved image height (aspect preserved); cannot be combined with width/height/scale.' },
         return_image: { type: 'boolean', description: 'Default false = disk only: return path only, do not read back/attach/return image data (best for large files and long debugging runs). true = opt in to visual inspection: read the saved file back and attach an inline image block (pair with max_width/max_height to limit context cost).' },
         async: { type: 'boolean', description: 'Default true: encode/write on a worker thread so the game keeps rendering instead of stalling the main thread.' },
+        reset_smoothing: { type: 'boolean', description: 'Default true: if the active Camera2D has position/rotation smoothing enabled, call reset_smoothing() before capture so a teleported camera is not lagged (reply camera_smoothing_reset:true). false skips it and returns camera_smoothing_hint.' },
         probes: { type: 'array', items: { type: 'object', additionalProperties: true }, description: 'Read RGBA8 pixels at up to 24 source-viewport points [{x,y},...] before crop/resize; returns probes:[{x,y,rgba:[r,g,b,a]}].' },
         compare_to: { type: 'string', description: 'Prior screenshot path (same size; absolute OS or user://) to diff against; returns comparison {changed_pixels, changed_ratio, mean_channel_delta, max_channel_delta}. With region, a full-viewport reference is cropped to the same rect automatically.' },
         pixel_tolerance: { type: 'number', description: 'Per-channel threshold 0-255 for compare_to/compare (default 0).' },
@@ -894,7 +969,7 @@ export function createInteractionTools(defineTool, rt) {
       runtime: true,
       async execute(args, exec) {
         const params = {}
-        for (const key of ['save_path', 'format', 'quality', 'width', 'height', 'scale', 'max_width', 'max_height', 'region', 'return_image', 'async', 'probes', 'compare_to', 'pixel_tolerance', 'count', 'interval_frames', 'interval_ms', 'step_frames', 'delay_frames', 'frame_type', 'layout', 'columns', 'compare', 'timings']) {
+        for (const key of ['save_path', 'format', 'quality', 'width', 'height', 'scale', 'max_width', 'max_height', 'region', 'return_image', 'async', 'reset_smoothing', 'probes', 'compare_to', 'pixel_tolerance', 'count', 'interval_frames', 'interval_ms', 'step_frames', 'delay_frames', 'frame_type', 'layout', 'columns', 'compare', 'timings']) {
           if (args[key] !== undefined && args[key] !== null) params[key] = args[key]
         }
         if (args.save_path !== undefined && args.save_path !== null) params.save_path = String(args.save_path)
@@ -926,7 +1001,7 @@ export function createInteractionTools(defineTool, rt) {
 
     defineTool({
       name: 'godot_run_sequence',
-      description: 'Run a scripted automation / regression sequence inside the running game in ONE tool call. steps is an ordered array of step objects (one kind per step): {"key":"Space"} / {"key_hold":"D"} / {"key_release":"D"} (key is a one-frame tap; optional route:"input"|"viewport" on key only); {"action":"jump","pressed":true|false}; {"wait_frames":30} / {"wait_physics_frames":10} / {"wait_ms":500} / {"wait_seconds":0.5}; {"wait_until":"<GDScript expr>","timeout_frames":120}; {"eval":"return ...","store":"name"} (same wrapper rules as eval, result stored in vars[name] and usable directly by name in later assert/wait_until expressions, e.g. {"assert":"hp > 0"}); {"assert":"destroyed_panels >= 5","base_path":"/root/Main","message":"..."} (GDScript expression evaluated against current_scene unless base_path; also works at any point, not only at the end; missing methods/properties are reported with their names and available_methods/available_properties); {"click":"/root/Main/Button"} or {"click":{"x":100,"y":200}}; {"capture":true} / {"capture_frames":[10,30,60]} (images saved under save_dir as <prefix>_s<step>_f<offset>.<ext>; frame offsets are relative to that step; while paused these advance exact frames); {"check_errors":true} (the plugin scans game stdout/stderr captured during the whole sequence and passes only when there are no script/engine errors); {"command":"ui","params":{"action":"click","text":"Fire"}} runs any other godot_command command (except batch/run_sequence) inline and reports its full result (works for ui, state, wait_for, pause_game, step_frames, clip, profile, screenshot, etc.). Reply returns {success, steps, assertions, captures, vars, errors, perf_start, perf_end, elapsed_ms} plus assertions totals, observed error counts, and check_errors verdict when requested; assertion failures/step errors make success:false but do not stop the sequence unless stop_on_fail:true. save_dir is required when any capture step is used. attach:"last" (default) attaches the last capture as an inline image block; "none" skips it. A non-zero elapsed is measured in the game; long waits/captures are covered by automatic timeout inference (override with timeout_ms).',
+      description: "Run a scripted automation / regression sequence in the running game in ONE call. steps is an ordered array of step objects: {\"key\":\"Space\"} / {\"key_hold\":\"D\"} / {\"key_release\":\"D\"}; {\"action\":\"jump\",\"pressed\":true}; {\"wait_frames\":30} / {\"wait_physics_frames\":10} / {\"wait_ms\":500} / {\"wait_seconds\":0.5}; {\"wait_until\":\"<expr>\",\"timeout_frames\":120}; {\"eval\":\"return ...\",\"store\":\"name\"} (same wrapper/lenient rules as eval; stored vars usable by name in later assert/wait_until); {\"assert\":\"hp > 0\",\"base_path\":\"/root/Main\",\"message\":\"...\"} (GDScript expression on current_scene; missing methods/properties reported with available_methods/available_properties); {\"click\":\"/root/Main/Button\"} or {\"click\":{\"x\":100,\"y\":200}}; {\"capture\":true} / {\"capture_frames\":[10,30,60]} (saved under save_dir as <prefix>_s<step>_f<offset>.<ext>); {\"check_errors\":true} (passes only when no script/engine errors were captured); {\"command\":\"ui\",\"params\":{\"action\":\"click\",\"text\":\"Fire\"}} runs any other godot_command command inline (except batch/run_sequence). Reply: {success, steps, assertions, captures, vars, errors, perf_start, perf_end, elapsed_ms} plus assertion totals and check_errors verdict; step failures make success:false but continue unless stop_on_fail:true. save_dir is required for capture steps; attach:\"last\" attaches the last capture inline (\"none\" skips); timeout_ms defaults to estimated waits + 15s.",
       required: ['steps'],
       properties: {
         steps: { type: 'array', items: { type: 'object', additionalProperties: true }, description: 'Ordered test steps; see the tool description for every step kind and its keys.' },
@@ -1042,7 +1117,7 @@ export function createInteractionTools(defineTool, rt) {
 
     defineTool({
       name: 'godot_profile',
-      description: 'Collect per-frame performance statistics from the running game (in-engine sampling, not socket polling). action is required: "start" clears old samples and begins sampling (interval_frames default 1; max_samples default 18000; events:true also records a timeline of commands, watched await_signal hits and clip triggers); "mark" adds a named event (label) to that timeline while sampling; "stop" ends sampling and returns summary {frames, duration_ms, avg_fps, min_fps, max_fps, fps_1pct_low, fps_0p1pct_low, threshold_ms, slow_frames, frame_ms{avg,median,p95,p99,max}, cpu_process_ms{avg,max}, physics_ms{avg,max}, memory_static_bytes{start,end,delta,peak}, objects/nodes/orphan_nodes{start,end,delta}, draw_calls{avg,max}, primitives{avg,max}, video_mem_bytes{start,end,delta}} plus slowest_frames (threshold_ms default 33.333; top or top_slowest count default 10), events/event_count when present; pass save_path (".json" or ".csv", extension or output_format picks format, missing directories created) to write the full per-frame series (events included); include_series:true also returns it in series; snapshot:"name" stores this summary as a named baseline (last 8); compare_to:"name" adds delta against a compatible baseline; "status" gives active/samples/elapsed_ms; "reset" stops and clears. 1% / 0.1% lows average the slowest 1% / 0.1% frames (at least one frame). action "sample" runs one-shot sampling (start, wait duration_ms or frames, stop) and accepts warmup_frames.',
+      description: "Collect per-frame performance statistics from the running game. action is required: \"start\" clears old samples and begins sampling (interval_frames default 1; max_samples default 18000; events:true records a command/signal/clip timeline; mark adds a named event with label); \"stop\" returns summary {frames, duration_ms, avg_fps, min_fps, max_fps, fps_1pct_low, fps_0p1pct_low, threshold_ms, slow_frames, frame_ms{avg,median,p95,p99,max}, cpu_process_ms{avg,max}, physics_ms{avg,max}, memory/objects/nodes/draw_calls/primitives/video_mem_bytes}, slowest_frames (top/top_slowest, threshold_ms default 33.333), events/event_count; save_path writes .json/.csv, include_series:true returns series, snapshot stores a named baseline, compare_to adds delta, \"status\"/\"reset\" inspect or clear; \"sample\" is one-shot sampling with duration_ms or frames and warmup_frames. Full keys: godot_command_spec({command:\"profile\"}).",
       required: ['action'],
       properties: {
         action: { type: 'string', enum: ['start', 'stop', 'status', 'reset', 'mark', 'sample'], description: 'start sampling, stop + report, status, reset, mark a timeline event, or sample (one-shot: start, wait duration_ms or frames, stop + report).' },

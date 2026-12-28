@@ -278,6 +278,7 @@ func _cmd_capture_sequence(params: Dictionary) -> void:
 	var prefix: String = _safe_file_prefix(prefix_raw, "frame")
 	var tasks: Array = []
 	var captures: Array = []
+	var smoothing_info: Dictionary = _apply_camera_smoothing_safe(params.get("reset_smoothing", null))
 	var t0: int = Time.get_ticks_msec()
 	await _run_capture_targets(targets, dir_info, opt_res, prefix, step_mode, physics, captures, tasks)
 	await _finish_all_captures(tasks)
@@ -303,6 +304,8 @@ func _cmd_capture_sequence(params: Dictionary) -> void:
 		"captures": captures,
 		"total_ms": Time.get_ticks_msec() - t0,
 	}
+	for smoothing_key in smoothing_info.keys():
+		payload[smoothing_key] = smoothing_info[smoothing_key]
 	if str(dir_info["target"]) != str(dir_info["display"]):
 		payload["resolved_dir"] = dir_info["target"]
 	if dir_info.get("dir_created", false):

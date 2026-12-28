@@ -72,7 +72,7 @@ func _run_all() -> void:
 	check(ev.get("result", "") == "Child", "eval absolute get_tree path still works")
 
 	# ---- eval: single-line if + ';' returns explicit error instead of silent null ----
-	ev = await call_cmd(server, "eval", {"code": "if self.hp < 0: return \"none\"; return \"other\""})
+	ev = await call_cmd(server, "eval", {"code": "if self.hp < 0: return \"none\"; return \"other\"", "lenient": false})
 	check(ev.get("error_kind", "") == "single_line_compound", "eval rejects single-line if with ';': " + str(ev.get("error")))
 	check(str(ev.get("error", "")).contains("line 1"), "inline error names the offending line")
 	check(str(ev.get("eval_fix", "")).contains("ternary"), "inline error gives split/ternary fix")

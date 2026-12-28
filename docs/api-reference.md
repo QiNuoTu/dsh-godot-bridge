@@ -2,7 +2,7 @@
 
 > 本文档由 `scripts/gen-docs.mjs` 从工具定义源码、`plugin/command-spec.json`、`plugin/lib/constants.mjs` 与 `plugin/godot_operations.gd` 自动生成，请勿手改。工具参数、动作分支或命令说明变更后，运行 `npm run docs:api` 重新生成。
 
-- **当前版本**：`0.3.3`（0.x 系列，0.3.3 为补丁版）
+- **当前版本**：`0.3.4`（0.x 系列，0.3.4 为补丁版）
 - **DSH 兼容基线**：`dsh >=0.3.0-0 <0.4.0`，`@deepseek-ai/dsh-tools >=0.3.0-0 <0.4.0`，Node `^24.22.3 || >=26.13.1`
 - **游戏内桥协议**：`protocol: 9`（TCP `127.0.0.1:9090` 起，换行分隔 JSON）
 - 相关文档：[给其他 AI / Agent 的兼容接入说明](./agent-compatibility.md) · [文件与目录文档](./file-structure.md)
@@ -196,18 +196,18 @@
 
 #### `godot_command`
 
-声明超时 `timeoutMs: 120000` ms（仅供声明/外层参考，超时预算主要由参数与运行时装订逻辑决定）；前置游戏检查：`是（runtime: true）`；顶层必填：无（全部参数可选）
+声明超时 `timeoutMs: 300000` ms（仅供声明/外层参考，超时预算主要由参数与运行时装订逻辑决定）；前置游戏检查：`是（runtime: true）`；顶层必填：无（全部参数可选）
 
 **描述（原样）**：
 
-> Send a command to the running game through its interaction server (auto-starts the derivable project when nothing answers, same as godot_run_project). Returns the game response JSON verbatim; relative project_path values resolve against the workspace root. BATCH: pass commands=[{command, params}, ...] (or command names) to run several commands in ONE tool call and ONE round trip; returns {success, count, failed_count, failed_indices, results:[{command, ...response}, ...]} in order; overall success is false when any row has error or success:false. `wait_frames` is accepted as an alias of `wait` (both take frames). For an unfamiliar command run godot_command_spec first: it gives that command's actions and parameter keys, and a misspelled key comes back with warnings plus accepted_keys. eval wraps your snippet in `func _run():` and returns its value - write `return expr` (a bare expression only produces null). In eval GDScript: quote dictionary keys ({"need": 1}, not {need: 1}); do not use `:=` on a Variant (dict.get()/array[i]) - write `var x: Variant = ...` or plain `=`; if/for/while declare block-scoped variables; `$Path`, `self` and bare get_node("...") resolve against current_scene (fallback /root), and absolute get_tree().root.get_node("/root/...") still works; do not put `;` after a single-line if/for/while (`if cond: return a; return b` puts both returns in the if body - split lines or use a ternary). eval runtime errors (including a null result) are scraped from engine stderr and attached as runtime_error(s) with a hint; do not queue_free() a node while its _input/_process callback is running - defer it. click accepts node_path (Control centre or Node3D unprojected position) or world_position instead of guessed 3D screen x/y; click sends a full press -> held mouse-motion (button_mask set) -> release sequence across frames so motion-based paint/drawing handlers fire, while mouse_drag interpolates press -> steps motions -> release for actual travel. key_press `key` is a one-frame tap (auto-released); to hold use `action` + pressed; if a UI handler ignores a key try route:"viewport" or the matching action. await_signal registers a listener and returns a token you poll with await_signal_poll - it does not block. FRAME/TIME CONTROL: pause_game freezes the tree; step_frames advances exact frames deterministically (physics:true for physics ticks); capture_sequence saves exact frame offsets (frames:[0,3,6] or count+every) to save_dir (auto-steps while paused); record_video saves frames as an image sequence + manifest; capture_on_event saves screenshots when a condition expression or node signal fires, then poll capture_on_event_poll; run_sequence executes a scripted test sequence with keys/waits/eval/click/assert/wait_until/capture_frames/check_errors in one call; screenshot defaults to disk-only output: when save_path is omitted it writes under <workspace>/.godot-bridge/shots/ and returns only lightweight {path,width,height,format,bytes} metadata (no base64, no inline image; return_image:false is the default; batch rows behave the same); pass return_image:true (optionally with max_width/max_height) to attach an inline image, and supports format:"jpg", quality, region, width/height/scale; get_scene_tree supports root_path, max_depth, type_filter, name_filter, summary and changes_only; profile samples per-frame performance and exports JSON/CSV (save_path); ui_regions registers/queries/clicks semantic UI regions for custom-drawn HUDs; quit asks the game to exit gracefully (NOTIFICATION_WM_CLOSE_REQUEST cleanup). Never launch Godot via pwsh/bash (signal 11); use godot_run_project, and call godot_stop_project when the development round is finished (it reports exit_report with leaks/errors). OUTPUT CONTROL: detail (compact|summary|verbose), results (batch: all|failures|changes|essential), keep_indices, max_chars (default 65536) and page ({path,limit,offset} then {cursor,offset,limit} to page arrays without re-running commands). TEST PLANS: command:"test" with params {steps|plan_path, parameters, blocks, launch, dry_run, failure_context, save_plan, report_path, artifacts_dir, timeout_ms} runs a Node-side regression plan (steps: command, assert, visual, validate_script, restart) and writes report.json plus artifacts; dry_run validates statically.
+> Send a game command through the interaction server (auto-starts the project when nothing answers). BATCH: commands=[{command, params}, ...] (or command names) runs several commands in ONE tool call and ONE round trip, returning {success, count, failed_count, failed_indices, results}; overall success is false when any row has error or success:false. wait_frames is an alias of wait. For an unfamiliar command call godot_command_spec first: it returns that command's actions, keys and enums, and a misspelled key comes back with warnings plus accepted_keys; godot_command_spec({cheatsheet:true}) returns the compact cheat sheet. Shortcuts: godot_eval (GDScript with persistent scratch), godot_wait_frames, godot_screenshot. eval wraps code in `func _run()`: write `return expr`; lenient preprocessing auto-fixes `:=` on Variant values and single-line `if cond: a; b`; quote dict keys; $Path/self/get_node resolve to current_scene. Output control: detail, results (batch: all|failures|changes|essential), keep_indices, max_chars, page. command:"test" runs a Node-side test plan. timeout_ms defaults adapt to eval size, batch length and test steps.
 
 | 参数 | 类型 | 必填 | 枚举值 | 说明 |
 | --- | --- | --- | --- | --- |
 | `command` | string | 否 | `batch` `screenshot` `capture_sequence` `record_video` `capture_on_event` `capture_on_event_poll` `run_sequence` `test` `profile` `ui_regions` `quit` `pause_game` `step_frames` `step` `wait_for` `state` `ui` `clip` `click` `key_press` `eval` `wait` `wait_frames` `mouse_move` `get_ui_elements` `get_scene_tree` `get_property` `set_property` `call_method` `get_node_info` `instantiate_scene` `remove_node` `change_scene` `pause` `get_performance` `connect_signal` `disconnect_signal` `emit_signal` `play_animation` `tween_property` `get_nodes_in_group` `find_nodes_by_class` `reparent_node` `key_hold` `key_release` `scroll` `mouse_drag` `gamepad` `get_camera` `set_camera` `raycast` `get_audio` `spawn_node` `set_shader_param` `audio_play` `audio_bus` `navigate_path` `tilemap` `add_collision` `environment` `manage_group` `create_timer` `set_particles` `create_animation` `serialize_state` `physics_body` `create_joint` `bone_pose` `ui_theme` `viewport` `debug_draw` `http_request` `websocket` `multiplayer` `rpc` `touch` `input_state` `input_action` `list_signals` `await_signal` `script` `window` `os_info` `time_scale` `process_mode` `world_settings` `csg` `multimesh` `procedural_mesh` `light_3d` `mesh_instance` `gridmap` `3d_effects` `gi` `path_3d` `sky` `camera_attributes` `navigation_3d` `physics_3d` `canvas` `canvas_draw` `light_2d` `parallax` `shape_2d` `path_2d` `physics_2d` `animation_tree` `animation_control` `skeleton_ik` `audio_effect` `audio_bus_layout` `audio_spatial` `locale` `ui_control` `ui_text` `ui_popup` `ui_tree` `ui_item_list` `ui_tabs` `ui_menu` `ui_range` `render_settings` `resource` `video` `terrain` `await_signal_poll` | Command to execute in the game (omit when using commands). command:"test" runs a Node-side test plan (params: steps or plan_path). |
 | `params` | object（任意键值） | 否 | — | Command parameters as documented for that command (node_path, property, code, x/y, etc.). For command:"test": plan options {steps\|plan_path, parameters, blocks, launch, dry_run, failure_context, save_plan, report_path, artifacts_dir, timeout_ms}. |
 | `commands` | array<object（任意键值）> | 否 | — | Batch: several {command, params} items run in order in one call (max 64). Each result is that command's normal response plus its command name. |
-| `timeout_ms` | number | 否 | — | Timeout in ms for the whole call (default 15000; test plans default 50000; screenshot/eval/await_signal or a batch with slow steps may need more) |
+| `timeout_ms` | number | 否 | — | Optional socket timeout in ms for the whole call. Default is adaptive: eval scales with snippet size/awaits, batch with command count, test plans with step count; plain commands use 15000. |
 | `project_path` | string | 否 | — | Godot project path to start when no game is running (default: session workspace if it holds project.godot; relative values resolve against it) |
 | `detail` | string | 否 | `compact` `summary` `verbose` | Output detail: compact (default; recurring hints shown once), summary (shortens results and trims ids), verbose (keeps all hints). |
 | `results` | string | 否 | `all` `failures` `changes` `essential` | Batch only: keep all rows (default), failures/warnings only, only changed get_* reads, or essential rows (failures + reads that changed). |
@@ -215,19 +215,53 @@
 | `page` | object | 否 | — | Array pagination without re-running: first {path:"result.items", limit, offset} caches the array for 5 minutes; next provide only {cursor, offset, limit}. |
 | `max_chars` | number | 否 | — | Budget in characters for the JSON result (default 65536, min 1024). Oversized results return truncated:true with alerts and preview instead of flooding context. |
 
+#### `godot_eval`
+
+声明超时 `timeoutMs: 300000` ms（仅供声明/外层参考，超时预算主要由参数与运行时装订逻辑决定）；前置游戏检查：`是（runtime: true）`；顶层必填：`code`
+
+**描述（原样）**：
+
+> Run a GDScript snippet inside the running game (shortcut for godot_command eval). Wrapped in `func _run()`: write `return expr` for the result. Lenient preprocessing auto-fixes `:=` on Variant values and single-line `if cond: a; b` (reply `auto_fixed`). `$Path`/`self`/bare get_node resolve to current_scene. Persistent `scratch` Dictionary survives across evals: `scratch["key"] = value` / `return scratch["key"]`; pass `scratch:{...}` to merge keys or `scratch_clear:true` to empty it. Compile/runtime errors return parse_error/runtime_error plus hints.
+
+| 参数 | 类型 | 必填 | 枚举值 | 说明 |
+| --- | --- | --- | --- | --- |
+| `code` | string | 是 | — | GDScript snippet; use `return expr` to return a value. Dictionary keys must be quoted. |
+| `scratch` | object（任意键值） | 否 | — | Optional key/value pairs merged into the persistent `scratch` dictionary before running. |
+| `scratch_clear` | boolean | 否 | — | Clear the persistent scratch dictionary before merging scratch/running. |
+| `lenient` | boolean | 否 | — | Default true: retry with `:=`→`=` and single-line `;` statements split onto lines if the snippet fails to compile. false keeps strict rejection. |
+| `timeout_ms` | number | 否 | — | Optional timeout override in ms; default scales with snippet size, awaits and loops (base 15s). |
+| `project_path` | string | 否 | — | Godot project path to start when no game is running (default: session workspace if it holds project.godot). |
+
+#### `godot_wait_frames`
+
+声明超时 `timeoutMs: 180000` ms（仅供声明/外层参考，超时预算主要由参数与运行时装订逻辑决定）；前置游戏检查：`是（runtime: true）`；顶层必填：`frames`
+
+**描述（原样）**：
+
+> Advance N frames in the running game (shortcut for godot_command wait_frames). Default render frames; pass frame_type:"physics" (or physics:true) for physics ticks. Useful between eval that changes state/camera and godot_screenshot.
+
+| 参数 | 类型 | 必填 | 枚举值 | 说明 |
+| --- | --- | --- | --- | --- |
+| `frames` | number | 是 | — | Number of frames to wait (0..100000). |
+| `frame_type` | string | 否 | `render` `physics` | render (default) waits process frames; physics waits physics frames. |
+| `physics` | boolean | 否 | — | Alias for frame_type:"physics". |
+| `timeout_ms` | number | 否 | — | Optional timeout override in ms; default scales with frames. |
+| `project_path` | string | 否 | — | Godot project path to start when no game is running (default: session workspace if it holds project.godot). |
+
 #### `godot_command_spec`
 
 前置游戏检查：`否`；顶层必填：无（全部参数可选）
 
 **描述（原样）**：
 
-> Look up godot_command actions and parameter keys instead of guessing them. Static lookup - no game needed - and it returns only the slice you ask for. No arguments lists every command; command=<name> gives that command's actions, top-level keys and enums; add action=<name> for that branch's keys. Pass commands=[...] to resolve several in ONE call (max 12) instead of one round trip each.
+> Look up godot_command actions, parameter keys and enums instead of guessing. Static lookup - no game needed - returning only the slice you ask for. No arguments lists every command; command=<name> gives that command's actions, top-level keys, enums and notes; add action=<name> for that branch's keys. Pass commands=[...] to resolve up to 12 in ONE call. cheatsheet:true returns the compact one-page cheat sheet (common loop, eval/scratch, screenshots, timeouts).
 
 | 参数 | 类型 | 必填 | 枚举值 | 说明 |
 | --- | --- | --- | --- | --- |
 | `command` | string | 否 | — | Command name, e.g. get_scene_tree, click, play_animation. Omit to list all commands. |
 | `action` | string | 否 | — | Action name, for commands that dispatch on `action` (e.g. play_animation with play/stop/pause). Omit for the command-level view. |
 | `commands` | array<string> | 否 | — | Several command names at once (max 12). Returns { commands: { <name>: { actions, keys } } }. |
+| `cheatsheet` | boolean | 否 | — | Return the compact one-page cheat sheet (markdown) instead of command slices. |
 
 #### `godot_screenshot`
 
@@ -235,7 +269,7 @@
 
 **描述（原样）**：
 
-> Capture the game viewport and save it to disk. DEFAULT IS DISK-ONLY: the image is written to a file and the result is lightweight metadata { success, path, resolved_path?, width, height, format, bytes, return_image:false, disk_only:true } - no base64 in the JSON and no inline image block, keeping long debugging runs inside the output budget. If save_path is omitted, a fresh path under <workspace>/.godot-bridge/shots/ is chosen automatically (user://shots/ when no workspace is available); missing parent directories are created automatically, and errors name the Godot error + hint instead of a bare error 7. Pass save_path (absolute OS path or user://) to choose the file. VISUAL INSPECTION IS OPT-IN: pass return_image:true to read the saved file back and attach it as an inline image block the model can look at (when the host attachment service is available; the JSON also carries an image ref) - with return_image:true the saved file is still read back and attached inline. Keep return_image:false (the default) when you only need the path: it keeps files on disk only and skips inline attachment/base64, which is what you want for large files or multi-step runs; pair return_image:true with max_width/max_height to bound context cost. Options: format "png" (default) or "jpg"/"jpeg"; quality 1-100; region {x,y,width,height} crops; width/height resize (one side preserves aspect) or scale; max_width/max_height bound the saved image (aspect preserved, useful with inline images); async (default true) writes on worker threads. Multi-frame: count 1-32 with interval_frames/step_frames/delay_frames (or interval_ms for wall-time spacing) saves a series (always disk-only files); layout:"sheet" combined with columns builds a contact sheet; compare:true compares first vs last; frames array lists every file. probes:[{x,y}] samples source RGBA8; compare_to compares against an earlier PNG/JPG (pixel_tolerance 0-255; returns changed_pixels/changed_ratio/mean_channel_delta/max_channel_delta). Relative project_path values resolve against the workspace root. If no game is answering, automatically starts the derivable Godot project first.
+> Capture the game viewport to disk. DEFAULT IS DISK-ONLY: returns lightweight metadata {success, path, resolved_path?, width, height, format, bytes, return_image:false, disk_only:true}; no base64 and no inline image block. If save_path is omitted a fresh path under <workspace>/.godot-bridge/shots/ is chosen (user://shots/ fallback); missing directories are created. VISUAL INSPECTION IS OPT-IN: pass return_image:true to read the saved file back and attach it as an inline image block (with return_image:true the saved file is still read back and attached inline) - pair with max_width/max_height to bound context cost. Keep return_image:false (default) for large files and multi-step runs: path only, no inline attachment. Options: save_path, format png/jpg, quality, region, width/height/scale, max_width/max_height, async, probes, compare_to, pixel_tolerance; multi-frame count/interval_frames/step_frames/delay_frames/interval_ms/layout:"sheet"/columns/compare; reset_smoothing (default true) resets active Camera2D smoothing before capture so teleports are not lagged (false returns a hint). Relative project_path resolves against the workspace; starts the project if none answers. Full keys: godot_command_spec({command:"screenshot"}).
 
 | 参数 | 类型 | 必填 | 枚举值 | 说明 |
 | --- | --- | --- | --- | --- |
@@ -250,6 +284,7 @@
 | `max_height` | number | 否 | — | Bound the saved image height (aspect preserved); cannot be combined with width/height/scale. |
 | `return_image` | boolean | 否 | — | Default false = disk only: return path only, do not read back/attach/return image data (best for large files and long debugging runs). true = opt in to visual inspection: read the saved file back and attach an inline image block (pair with max_width/max_height to limit context cost). |
 | `async` | boolean | 否 | — | Default true: encode/write on a worker thread so the game keeps rendering instead of stalling the main thread. |
+| `reset_smoothing` | boolean | 否 | — | Default true: if the active Camera2D has position/rotation smoothing enabled, call reset_smoothing() before capture so a teleported camera is not lagged (reply camera_smoothing_reset:true). false skips it and returns camera_smoothing_hint. |
 | `probes` | array<object（任意键值）> | 否 | — | Read RGBA8 pixels at up to 24 source-viewport points [{x,y},...] before crop/resize; returns probes:[{x,y,rgba:[r,g,b,a]}]. |
 | `compare_to` | string | 否 | — | Prior screenshot path (same size; absolute OS or user://) to diff against; returns comparison {changed_pixels, changed_ratio, mean_channel_delta, max_channel_delta}. With region, a full-viewport reference is cropped to the same rect automatically. |
 | `pixel_tolerance` | number | 否 | — | Per-channel threshold 0-255 for compare_to/compare (default 0). |
@@ -269,7 +304,7 @@
 
 **描述（原样）**：
 
-> Run a scripted automation / regression sequence inside the running game in ONE tool call. steps is an ordered array of step objects (one kind per step): {"key":"Space"} / {"key_hold":"D"} / {"key_release":"D"} (key is a one-frame tap; optional route:"input"|"viewport" on key only); {"action":"jump","pressed":true|false}; {"wait_frames":30} / {"wait_physics_frames":10} / {"wait_ms":500} / {"wait_seconds":0.5}; {"wait_until":"<GDScript expr>","timeout_frames":120}; {"eval":"return ...","store":"name"} (same wrapper rules as eval, result stored in vars[name] and usable directly by name in later assert/wait_until expressions, e.g. {"assert":"hp > 0"}); {"assert":"destroyed_panels >= 5","base_path":"/root/Main","message":"..."} (GDScript expression evaluated against current_scene unless base_path; also works at any point, not only at the end; missing methods/properties are reported with their names and available_methods/available_properties); {"click":"/root/Main/Button"} or {"click":{"x":100,"y":200}}; {"capture":true} / {"capture_frames":[10,30,60]} (images saved under save_dir as <prefix>_s<step>_f<offset>.<ext>; frame offsets are relative to that step; while paused these advance exact frames); {"check_errors":true} (the plugin scans game stdout/stderr captured during the whole sequence and passes only when there are no script/engine errors); {"command":"ui","params":{"action":"click","text":"Fire"}} runs any other godot_command command (except batch/run_sequence) inline and reports its full result (works for ui, state, wait_for, pause_game, step_frames, clip, profile, screenshot, etc.). Reply returns {success, steps, assertions, captures, vars, errors, perf_start, perf_end, elapsed_ms} plus assertions totals, observed error counts, and check_errors verdict when requested; assertion failures/step errors make success:false but do not stop the sequence unless stop_on_fail:true. save_dir is required when any capture step is used. attach:"last" (default) attaches the last capture as an inline image block; "none" skips it. A non-zero elapsed is measured in the game; long waits/captures are covered by automatic timeout inference (override with timeout_ms).
+> Run a scripted automation / regression sequence in the running game in ONE call. steps is an ordered array of step objects: {"key":"Space"} / {"key_hold":"D"} / {"key_release":"D"}; {"action":"jump","pressed":true}; {"wait_frames":30} / {"wait_physics_frames":10} / {"wait_ms":500} / {"wait_seconds":0.5}; {"wait_until":"<expr>","timeout_frames":120}; {"eval":"return ...","store":"name"} (same wrapper/lenient rules as eval; stored vars usable by name in later assert/wait_until); {"assert":"hp > 0","base_path":"/root/Main","message":"..."} (GDScript expression on current_scene; missing methods/properties reported with available_methods/available_properties); {"click":"/root/Main/Button"} or {"click":{"x":100,"y":200}}; {"capture":true} / {"capture_frames":[10,30,60]} (saved under save_dir as <prefix>_s<step>_f<offset>.<ext>); {"check_errors":true} (passes only when no script/engine errors were captured); {"command":"ui","params":{"action":"click","text":"Fire"}} runs any other godot_command command inline (except batch/run_sequence). Reply: {success, steps, assertions, captures, vars, errors, perf_start, perf_end, elapsed_ms} plus assertion totals and check_errors verdict; step failures make success:false but continue unless stop_on_fail:true. save_dir is required for capture steps; attach:"last" attaches the last capture inline ("none" skips); timeout_ms defaults to estimated waits + 15s.
 
 | 参数 | 类型 | 必填 | 枚举值 | 说明 |
 | --- | --- | --- | --- | --- |
@@ -293,7 +328,7 @@
 
 **描述（原样）**：
 
-> Collect per-frame performance statistics from the running game (in-engine sampling, not socket polling). action is required: "start" clears old samples and begins sampling (interval_frames default 1; max_samples default 18000; events:true also records a timeline of commands, watched await_signal hits and clip triggers); "mark" adds a named event (label) to that timeline while sampling; "stop" ends sampling and returns summary {frames, duration_ms, avg_fps, min_fps, max_fps, fps_1pct_low, fps_0p1pct_low, threshold_ms, slow_frames, frame_ms{avg,median,p95,p99,max}, cpu_process_ms{avg,max}, physics_ms{avg,max}, memory_static_bytes{start,end,delta,peak}, objects/nodes/orphan_nodes{start,end,delta}, draw_calls{avg,max}, primitives{avg,max}, video_mem_bytes{start,end,delta}} plus slowest_frames (threshold_ms default 33.333; top or top_slowest count default 10), events/event_count when present; pass save_path (".json" or ".csv", extension or output_format picks format, missing directories created) to write the full per-frame series (events included); include_series:true also returns it in series; snapshot:"name" stores this summary as a named baseline (last 8); compare_to:"name" adds delta against a compatible baseline; "status" gives active/samples/elapsed_ms; "reset" stops and clears. 1% / 0.1% lows average the slowest 1% / 0.1% frames (at least one frame). action "sample" runs one-shot sampling (start, wait duration_ms or frames, stop) and accepts warmup_frames.
+> Collect per-frame performance statistics from the running game. action is required: "start" clears old samples and begins sampling (interval_frames default 1; max_samples default 18000; events:true records a command/signal/clip timeline; mark adds a named event with label); "stop" returns summary {frames, duration_ms, avg_fps, min_fps, max_fps, fps_1pct_low, fps_0p1pct_low, threshold_ms, slow_frames, frame_ms{avg,median,p95,p99,max}, cpu_process_ms{avg,max}, physics_ms{avg,max}, memory/objects/nodes/draw_calls/primitives/video_mem_bytes}, slowest_frames (top/top_slowest, threshold_ms default 33.333), events/event_count; save_path writes .json/.csv, include_series:true returns series, snapshot stores a named baseline, compare_to adds delta, "status"/"reset" inspect or clear; "sample" is one-shot sampling with duration_ms or frames and warmup_frames. Full keys: godot_command_spec({command:"profile"}).
 
 | 参数 | 类型 | 必填 | 枚举值 | 说明 |
 | --- | --- | --- | --- | --- |
@@ -435,7 +470,7 @@
 | [`canvas_draw`](#canvas_draw) | `19_render_env.gd` | 3 | `clear` |
 | [`capture_on_event`](#capture_on_event) | `17_event_capture.gd` | 18 | — |
 | [`capture_on_event_poll`](#capture_on_event_poll) | `17_event_capture.gd` | 3 | — |
-| [`capture_sequence`](#capture_sequence) | `16_capture_seq.gd` | 21 | — |
+| [`capture_sequence`](#capture_sequence) | `16_capture_seq.gd` | 22 | — |
 | [`change_scene`](#change_scene) | `18_scene_nodes.gd` | 1 | — |
 | [`click`](#click) | `14_input_keys.gd` | 5 | — |
 | [`clip`](#clip) | `12_clip.gd` | 15 | `status` `cancel` `trigger` `arm` `save` |
@@ -448,7 +483,7 @@
 | [`disconnect_signal`](#disconnect_signal) | `13_freeze_frames_signals.gd` | 4 | — |
 | [`emit_signal`](#emit_signal) | `13_freeze_frames_signals.gd` | 3 | — |
 | [`environment`](#environment) | `19_render_env.gd` | 19 | `get` `set` |
-| [`eval`](#eval) | `15_eval_script.gd` | 1 | — |
+| [`eval`](#eval) | `15_eval_script.gd` | 4 | — |
 | [`find_nodes_by_class`](#find_nodes_by_class) | `18_scene_nodes.gd` | 3 | — |
 | [`gamepad`](#gamepad) | `14_input_keys.gd` | 4 | — |
 | [`get_audio`](#get_audio) | `08_audio_media.gd` | 0 | — |
@@ -503,7 +538,7 @@
 | [`resource`](#resource) | `09_system_net.gd` | 4 | `load` `save` `exists` |
 | [`rpc`](#rpc) | `09_system_net.gd` | 7 | `call` `configure` |
 | [`run_sequence`](#run_sequence) | `20_dispatch_sequence.gd` | 10 | — |
-| [`screenshot`](#screenshot) | `10_screenshot.gd` | 14 | — |
+| [`screenshot`](#screenshot) | `10_screenshot.gd` | 15 | — |
 | [`script`](#script) | `15_eval_script.gd` | 3 | `get_source` `attach` `detach` |
 | [`scroll`](#scroll) | `14_input_keys.gd` | 4 | — |
 | [`serialize_state`](#serialize_state) | `18_scene_nodes.gd` | 4 | `save` `load` |
@@ -730,7 +765,7 @@
 
 #### `capture_sequence`
 
-- **顶层参数键（`params`）**：`frames` `count` `every` `interval` `save_dir` `sheet_path` `prefix` `format` `quality` `width` `height` `scale` `max_width` `max_height` `region` `step` `physics` `layout` `columns` `compare` `pixel_tolerance`
+- **顶层参数键（`params`）**：`frames` `count` `every` `interval` `save_dir` `sheet_path` `prefix` `format` `quality` `width` `height` `scale` `max_width` `max_height` `region` `step` `physics` `layout` `columns` `compare` `pixel_tolerance` `reset_smoothing`
 
 语义说明（`@note`）：
 
@@ -855,11 +890,11 @@
 
 #### `eval`
 
-- **顶层参数键（`params`）**：`code`
+- **顶层参数键（`params`）**：`code` `scratch_clear` `scratch` `lenient`
 
 语义说明（`@note`）：
 
-- Code is wrapped in `func _run():` — write `return <expr>` to get a value; a bare expression only yields null. Dictionary keys must be quoted: return {"need": 1}, not {need: 1}. Do not use `:=` on a Variant (dict.get(), array[i]): write `var x: Variant = ...` or plain `=`. Variables declared inside if/for/while are block-scoped. Space-only indentation is normalized to tabs automatically; genuinely mixed space+tab indentation is rejected. Single-line compound statements cannot contain `;` in eval: `if cond: return "a"; return b` puts BOTH returns inside the if body, so cond=false silently returns null — split the statements across lines or use a ternary `return "a" if cond else b` (the same applies to else/for/while). `$Path`, `self` and bare `get_node("...")` are resolved against current_scene (fallback /root); absolute `get_tree().root.get_node("/root/...")` also works. Runtime errors do not raise into eval; their backtrace appears in godot_get_debug_output (the plugin also attaches runtime_error when it captures it). Do not queue_free() a node while its _input/_process callback is still running — use call_deferred("queue_free") or free it afterward.
+- Code is wrapped in `func _run():` — write `return <expr>` to get a value; a bare expression only yields null. Dictionary keys must be quoted: return {"need": 1}, not {need: 1}. Lenient preprocessing (default; pass `lenient:false` to disable) compiles the snippet first and, if that fails, retries with `:=` rewritten to `=` (safe for Variant values such as dict.get()/array[i]) and Single-line `if/elif/else/for/while` with `;` split onto separate lines at the same indent (otherwise strict mode reports single_line_compound; use multiple lines or a ternary); applied fixes come back as `auto_fixed:true` plus `auto_fixes`. Variables declared inside if/for/while are block-scoped. Space-only indentation is normalized to tabs automatically; genuinely mixed space+tab indentation is rejected. A persistent `scratch` Dictionary lives on the game instance and is available in every eval as `scratch`: read/write `scratch["key"]` across evals; optional params `scratch:{...}` merge entries before running and `scratch_clear:true` empties it first; the reply lists non-empty `scratch_keys`. `$Path`, `self` and bare `get_node("...")` are resolved against current_scene (fallback /root); absolute `get_tree().root.get_node("/root/...")` also works. Runtime errors do not raise into eval; their backtrace appears in godot_get_debug_output (the plugin also attaches runtime_error when it captures it). Do not queue_free() a node while its _input/_process callback is still running — use call_deferred("queue_free") or free it afterward.
 
 ### 18 · scene_nodes（属性读写、方法调用与节点增删改）
 
@@ -1355,11 +1390,11 @@
 
 #### `screenshot`
 
-- **顶层参数键（`params`）**：`save_path` `return_image` `format` `quality` `width` `height` `scale` `max_width` `max_height` `region` `async` `probes` `compare_to` `pixel_tolerance`
+- **顶层参数键（`params`）**：`save_path` `return_image` `format` `quality` `width` `height` `scale` `max_width` `max_height` `region` `async` `probes` `compare_to` `pixel_tolerance` `reset_smoothing`
 
 语义说明（`@note`）：
 
-- Pass save_path (absolute OS path or user://) to have the game write the image and return its path; missing parent directories are created. The godot_screenshot tool now defaults to disk-only output: it fills in a save_path (under <workspace>/.godot-bridge/shots/ when omitted) and return_image:false, returning only { success, path, width, height, format, bytes } with no base64/inline image; pass return_image:true explicitly to read the saved file back and attach an inline image block (max_width/max_height bound that image). Raw command calls without save_path still come back as base64 in data; return_image:false suppresses base64 and tells the plugin not to read the file back for inline display (requires save_path) — use it when a screenshot only needs to exist on disk. format: "png" (default) or "jpg"/"jpeg"; quality: 1-100 for jpg; region: {x, y, width, height} crops; width/height resize (one side keeps aspect), or scale: 0.5 etc.; async (default true) encodes/writes on a worker thread so the game keeps rendering instead of stalling the main thread. Captures at the end of the current rendered frame (no extra frozen frame). probes:[{x,y},...] (max 24) reads RGBA8 pixels from the source viewport image BEFORE crop/resize and returns probes:[{x,y,rgba:[r,g,b,a]}]. compare_to:"C:/path/ref.png" compares this capture against an earlier PNG/JPG and returns comparison:{changed_pixels, changed_ratio, mean_channel_delta, max_channel_delta}; pixel_tolerance (0-255, default 0) is the per-channel threshold above which a pixel counts as changed. With region, a full-viewport reference of the same source size is cropped to the same rectangle automatically.
+- Pass save_path (absolute OS path or user://) to have the game write the image and return its path; missing parent directories are created. CAMERA SMOOTHING: reset_smoothing (default true) calls reset_smoothing() on the active Camera2D when position/rotation smoothing is enabled before the frame is captured, so teleporting the player/camera does not yield a lagged frame; the reply flags camera_smoothing_reset:true (pass reset_smoothing:false to skip and get camera_smoothing_hint instead). The godot_screenshot tool now defaults to disk-only output: it fills in a save_path (under <workspace>/.godot-bridge/shots/ when omitted) and return_image:false, returning only { success, path, width, height, format, bytes } with no base64/inline image; pass return_image:true explicitly to read the saved file back and attach an inline image block (max_width/max_height bound that image). Raw command calls without save_path still come back as base64 in data; return_image:false suppresses base64 and tells the plugin not to read the file back for inline display (requires save_path) — use it when a screenshot only needs to exist on disk. format: "png" (default) or "jpg"/"jpeg"; quality: 1-100 for jpg; region: {x, y, width, height} crops; width/height resize (one side keeps aspect), or scale: 0.5 etc.; async (default true) encodes/writes on a worker thread so the game keeps rendering instead of stalling the main thread. Captures at the end of the current rendered frame (no extra frozen frame). probes:[{x,y},...] (max 24) reads RGBA8 pixels from the source viewport image BEFORE crop/resize and returns probes:[{x,y,rgba:[r,g,b,a]}]. compare_to:"C:/path/ref.png" compares this capture against an earlier PNG/JPG and returns comparison:{changed_pixels, changed_ratio, mean_channel_delta, max_channel_delta}; pixel_tolerance (0-255, default 0) is the per-channel threshold above which a pixel counts as changed. With region, a full-viewport reference of the same source size is cropped to the same rectangle automatically.
 
 ### 15 · eval_script（运行时 GDScript eval 与脚本执行）
 
