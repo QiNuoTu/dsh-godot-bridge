@@ -13,13 +13,12 @@
  *   lib/    能力层（进程 / 端口 / TCP 桥 / 无头操作 / 项目文件 / 配置 / 激活）
  *   tools/  工具定义（按域分组）
  *
+ * 兼容基线：DSH 0.4（`engines.dsh: ^0.4.0-rc.1`），不再兼容 DSH 0.3。
  * 注册：工具进的是 `AgentToolRegistry`，不是 `ctx.tools` 本身。
- *   0.3 移除了 `ctx.tools.register(tool, { when })` 的单步激活条件，改为
- *   「每个 agent 一份可见名单」（见 tool-registry-roots 迁移指南第 3 步）：
  *   注册表自己持有定义，`set(agent, names)` 声明某个 agent 当下能看到哪些，
  *   入口再把它 include 进 `ctx.tools`。名单由 lib/activation.mjs 决定。
  *
- * 激活：宿主有 `skills` 服务时，「怎么驱动 Godot」的约束按需加载，14 个工具
+ * 激活：宿主有 `skills` 服务时，「怎么驱动 Godot」的约束按需加载，16 个工具
  *   也只在 skill 加载后才对该 agent 可见；没有该服务时退回常驻提示词 +
  *   工具对每个 agent 始终可见。
  *
@@ -44,7 +43,7 @@ import { createInteractionTools } from './tools/interaction.mjs'
 
 export const name = 'godot-bridge'
 
-export const inject = ['subprocess', 'timer', 'tools', 'fs', 'sandboxPolicy', 'systemPrompt']
+export const inject = ['subprocess', 'tools', 'fs', 'sandboxPolicy', 'systemPrompt']
 
 /**
  * 运行时配置（官方 cordis Config）。
@@ -56,17 +55,14 @@ export const inject = ['subprocess', 'timer', 'tools', 'fs', 'sandboxPolicy', 's
  */
 // `godotPath` 是 volatile 字段：表单会投影它，且该字段就地更新而无需重挂载
 // （解析值是冻结的 `{ get() }` 引用），因此必须通过该引用读取实时值。
-// 不支持 `.volatile()` 的旧 schemastery 保留普通字段，仍可经 cordis 配置编辑。
-const godotPathField = Schema.string().default('')
 export const Config = Schema.object({
-  godotPath: typeof godotPathField.volatile === 'function' ? godotPathField.volatile() : godotPathField,
+  godotPath: Schema.string().default('').volatile(),
 })
 
 export function apply(ctx, config) {
   const subprocess = ctx.subprocess
-  const timer = ctx.timer
   const tools = ctx.tools
-  if (subprocess === undefined || timer === undefined || tools === undefined) return
+  if (subprocess === undefined || tools === undefined) return
 
   // 能力层：所有有状态的 helper 都在 runtime 里；入口只负责组装与注册。
   const assetDir = fileURLToPath(new URL('.', import.meta.url))
@@ -82,8 +78,7 @@ export function apply(ctx, config) {
   ]
 
   // ── 注册：一个 agent 一份名单 ────────────────────────────────────────────
-  // 0.3 的 `ctx.tools.register()` 不再接受 `{ when }`：可见性改由
-  // `AgentToolRegistry` 按 agent 声明。定义全部先注册进这个独立注册表，
+  // 可见性由 `AgentToolRegistry` 按 agent 声明。定义全部先注册进这个独立注册表，
   // 再整体 include；某个 agent 看不到某个工具，只是它的名单里没有那个名字，
   // 定义本身仍然在，`ctx.tools.get(name)` 这类目录查询照旧能列出来。
   //
@@ -104,7 +99,10 @@ export function apply(ctx, config) {
     }
   }
   try {
-    ctx.tools.include(registry)
+    // `include()` 返回 disposer；经 ctx.effect 持有，插件卸载时一并撤销。
+    ctx.effect(function () {
+      return ctx.tools.include(registry)
+    })
   } catch (e) {
     // 与定义同名之类的组合失败：注册表拿不到，插件等于没有工具，必须显式报出。
     try { ctx.logger.warn('[dsh-godot-bridge] tool registry inclusion failed: ' + String((e && e.message) || e)) } catch (e2) {}

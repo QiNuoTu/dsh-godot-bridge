@@ -1,6 +1,6 @@
-// 工具参数 schema 必须通过 DSH 0.3 的 ParameterSchemaSpec 编译器。
+// 工具参数 schema 必须通过 DSH 0.4 的 ParameterSchemaSpec 编译器。
 //
-// DSH 0.3 的 `defineTool`（@deepseek-ai/dsh-tools）接收的是「逐属性 map」，不是
+// DSH 0.4 的 `defineTool`（@deepseek-ai/dsh-tools）接收的是「逐属性 map」，不是
 // 标准 JSON Schema：子属性的 required 只能写成布尔 `required: true`（不能写
 // `required: ['path']` 数组），每个 object 节点必须显式声明布尔 `additionalProperties`，
 // 联合类型只能用 `oneOf`（不能用 `anyOf`）。一旦违反，`defineTool` 在模块组装工具
@@ -96,7 +96,7 @@ function compileValue(node, path, allowRequired) {
   }
 }
 
-/** Mirror of @deepseek-ai/dsh-tools parameterSchemaSpecToJsonSchema (DSH 0.3). */
+/** Mirror of @deepseek-ai/dsh-tools parameterSchemaSpecToJsonSchema (DSH 0.4). */
 function parameterSchemaSpecToJsonSchema(parameters) {
   const compiled = compilePropertyMap(parameters, 'parameters')
   return { type: 'object', properties: compiled.properties, ...(compiled.required ? { required: compiled.required } : {}) }
@@ -124,11 +124,11 @@ function allToolOpts() {
   ]
 }
 
-test('全部工具的参数与输出 schema 均可被 DSH 0.3 defineTool 编译', () => {
+test('全部工具的参数与输出 schema 均可被 DSH 0.4 defineTool 编译', () => {
   const tools = allToolOpts()
   assert.equal(tools.length, 16)
   for (const opt of tools) {
-    assert.doesNotThrow(() => parameterSchemaSpecToJsonSchema(toParameterMap(opt)), `${opt.name} 参数 schema 不符合 DSH 0.3 ParameterSchemaSpec`)
+    assert.doesNotThrow(() => parameterSchemaSpecToJsonSchema(toParameterMap(opt)), `${opt.name} 参数 schema 不符合 DSH 0.4 ParameterSchemaSpec`)
     assert.doesNotThrow(() => compileValue({ type: 'object', additionalProperties: true }, 'output'), `${opt.name} 输出 schema`)
   }
 })

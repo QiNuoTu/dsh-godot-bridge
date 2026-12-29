@@ -4,7 +4,7 @@
  * 把原先全部内联在 `apply()` 里的有状态 helper 收拢到这里，按职责分块：
  *
  *   1. 引擎路径配置（configEditor → profile patch）
- *   2. 0.2 之前的存量配置回填
+ *   2. 存量配置回填
  *   3. 更新提示（best-effort 版本检查）
  *   4. 进程与端口管理（探测 / 接管 / 启动 / 看门狗）
  *   5. 游戏内 TCP 桥通信
@@ -52,7 +52,7 @@ import {
 /**
  * 创建一个运行时能力对象。
  *
- * @param {object} ctx      DSH 插件上下文（提供 subprocess / timer / fs / effects）
+ * @param {object} ctx      DSH 插件上下文（提供 subprocess / fs / effects）
  * @param {object} config   本插件的 live 配置（volatile 字段是引用）
  * @param {object} opts     { assetDir } —— plugin/ 目录的绝对路径
  * @returns {object} rt     工具层使用的能力集合
@@ -74,7 +74,7 @@ export function createRuntime(ctx, config, opts) {
     } catch (e) {}
   }
 
-  // ── 1. 引擎路径配置（DSH 0.2 起的单栈设置服务，0.3 仍在用；用户所有）──────
+  // ── 1. 引擎路径配置（DSH 0.4 的 configEditor 设置服务；用户所有）────────
   // godotPath 是可选的用户字段：Godot 是便携 exe，可能位于任意位置，因此
   // 插件作者与部署层都不预设路径。配置由 Config 承载，经 configEditor 写回
   // profile patch 并立即生效；服务缺失时只降级为指引，绝不从 apply 抛错，
@@ -290,7 +290,8 @@ export function createRuntime(ctx, config, opts) {
       if (!appData) return null
       const name = String(projectPath).split(/[\\/]/).filter(Boolean).slice(-1)[0]
       const path = join(appData, 'Godot', 'app_userdata', name, 'logs', 'godot.log')
-      const info = await ctx.fs.stat(path)
+      const target = await ctx.fs.resolve(path)
+      const info = await ctx.fs.stat(target)
       if (!info || typeof info.size !== 'number') return null
       return logSizeWarning(info.size)
     } catch (e) {

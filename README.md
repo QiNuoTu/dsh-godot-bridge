@@ -2,8 +2,8 @@
 
 # dsh-godot-bridge
 
-[![version](https://img.shields.io/badge/version-0.3.4-58a6ff?style=flat-square)](https://github.com/QiNuoTu/dsh-godot-bridge/releases)
-[![DSH](https://img.shields.io/badge/DSH-0.3.0%20~%200.4.0-1f6feb?style=flat-square)](https://github.com/deepseek-ai/deepseek-harness)
+[![version](https://img.shields.io/badge/version-0.3.5-58a6ff?style=flat-square)](https://github.com/QiNuoTu/dsh-godot-bridge/releases)
+[![DSH](https://img.shields.io/badge/DSH-0.4.0%20rc.1-1f6feb?style=flat-square)](https://github.com/deepseek-ai/deepseek-harness)
 [![Godot](https://img.shields.io/badge/Godot-4.8-478cbf?style=flat-square&logo=godotengine&logoColor=white)](https://godotengine.org)
 [![license](https://img.shields.io/badge/license-MIT-3fb950?style=flat-square)](LICENSE)
 [![based on](https://img.shields.io/badge/based%20on-Smalldy%2Fgodot--bridge-8b949e?style=flat-square)](https://github.com/Smalldy/godot-bridge)
@@ -23,7 +23,7 @@ DSH 插件：**Godot 4.x 全栈游戏开发**。让 AI 通过 TCP 交互服务�
 - **[API 文档](docs/api-reference.md)**：插件导出与宿主接口、环境变量、16 个 `godot_*` 工具的完整参数表与说明、126 条游戏内 TCP 命令的键/action/枚举/语义约定、无头静态操作与工程分支白名单（由 `npm run docs:api` 自动生成）。
 - **[文件文档](docs/file-structure.md)**：仓库目录与文件职责、服务端 `base.gd` + 20 个领域模块的继承链与命令归属、npm 打包白名单、生成脚本与测试套件说明。
 
-> 版本线说明：插件版本为 **0.x 系列**——**`0.3.0`** 是 TCP 服务端模块化拆分的正式基线（此前误标为 `3.0.0`），**`0.3.1`** 修复 DSH 0.3 参数 schema 校验导致的插件启用失败并补齐上述三份文档，**`0.3.2`** 修复真实使用反馈（`wait_frames` 别名、batch 整体 `success`、断言报错与 `store` 变量、eval 场景上下文与单行分号、`CPUParticles` 等），**`0.3.3`** 修复使用反馈（`click` 补齐按住状态的 motion 事件、新建项目自动 `--import`、`godot_screenshot` 默认落盘只回轻量路径），**`0.3.4`** 继续吸收使用反馈（eval 宽松预处理与常见错误提示、持久 `scratch` 字典、精简工具描述并拆出 `godot_eval` / `godot_wait_frames` 短工具、一页 cheat sheet、截图前自动重置 Camera2D 平滑、默认超时自适应）。DSH 引擎基线 `>=0.3.0-0 <0.4.0` 与游戏内协议 `protocol: 9` 均保持不变。
+> 版本线说明：插件版本为 **0.x 系列**——**`0.3.0`** 是 TCP 服务端模块化拆分的正式基线（此前误标为 `3.0.0`），**`0.3.1`** 修复 DSH 0.3 参数 schema 校验导致的插件启用失败并补齐上述三份文档，**`0.3.2`** 修复真实使用反馈（`wait_frames` 别名、batch 整体 `success`、断言报错与 `store` 变量、eval 场景上下文与单行分号、`CPUParticles` 等），**`0.3.3`** 修复使用反馈（`click` 补齐按住状态的 motion 事件、新建项目自动 `--import`、`godot_screenshot` 默认落盘只回轻量路径），**`0.3.4`** 继续吸收使用反馈（eval 宽松预处理与常见错误提示、持久 `scratch` 字典、精简工具描述并拆出 `godot_eval` / `godot_wait_frames` 短工具、一页 cheat sheet、截图前自动重置 Camera2D 平滑、默认超时自适应），**`0.3.5`** 按 DSH 0.4 更新指南迁移到 DSH 0.4 基线（`^0.4.0-rc.1`，不再兼容 0.3）、修复 `package.json` 的显示元数据导出并补齐插件图标与中英文简介。游戏内协议 `protocol: 9` 保持不变。
 
 从规划、写代码、搭场景，到调试、截图复核、导出发布，一个插件覆盖整条流程——不是只有一堆远程控制命令。
 
@@ -37,14 +37,13 @@ DSH 插件：**Godot 4.x 全栈游戏开发**。让 AI 通过 TCP 交互服务�
 
 | | |
 |---|---|
-| DSH | **≥ 0.3.0（含 rc），< 0.4.0** |
+| DSH | **≥ 0.4.0-rc.1，< 0.5.0** |
 | Godot | 4.x（在 **4.8.stable** 上测试） |
-| Node | ≥ 24.22.3（或 ≥ 26.13.1）——DSH 0.3 自身的要求 |
+| Node | ≥ 24.22.3（或 ≥ 26.13.1）——DSH 0.4 自身的要求 |
 
-> **0.2.0 起不再支持 DSH 0.2.2 基线。** 0.3 把工具的可见性模型换掉了：`ctx.tools.register(tool, { when })` 的单步激活条件、
-> `ResolvedToolSet`、`ToolActivationContext` 全部移除，改为按 agent 声明的 `AgentToolRegistry`。插件必须跟着改，因此
-> `engines.dsh` 直接声明为 `>=0.3.0-0 <0.4.0`——装到 0.2.x 上会被 DSH 明确拒绝，而不是半残地跑起来。
-> 仍需 0.2.2 / 0.2.3 的部署请留在 **0.1.18**（`npm i dsh-godot-bridge@0.1.18`），那一条线只做安全修复。
+> **插件 0.3.5 起只支持 DSH 0.4.0-rc.1 及以上 0.4.x，不再兼容 DSH 0.3 及更早版本。** DSH 0.4 将官方服务迁入 `std` 命名空间（`timer` → `std:timer`，本插件已移除未使用的 timer 注入）并延续按 agent 声明的 `AgentToolRegistry`。
+> `engines.dsh` 声明为 `^0.4.0-rc.1`——装到 0.3.x 或更早版本上会被 DSH 明确拒绝，而不是半残地跑起来。
+> 仍使用 DSH 0.3 的部署请留在 **0.3.4**（`npm i dsh-godot-bridge@0.3.4`）。
 
 ## 安装
 
@@ -108,7 +107,7 @@ dsh plugin --profile web add github:QiNuoTu/dsh-godot-bridge
 `godot-4-development` 拆成「主文件 + 24 份参考」：主文件只留必读部分（核心概念、渲染器选型）与两张索引，加载约 1,365 token；20 个领域（平台导出、编辑器、2D/3D 图形与物理、着色器、脚本、音频、导入、输入、导航、网络、国际化、窗口、移动端/XR、GUI、动画、文件、杂项）各一份，加上项目结构、工作流、节点选型、代码模板四份通用参考，都在 `references/` 下（每份 0.5–1.5 KB），用到哪个读哪个。
 
 - **16 个 `godot_*` 工具**只对「加载过任一技能」的 agent 可见。加载方式有两种：模型按描述自行调用 `skill`，或用户直接输入 `/godot-bridge` 或 `/godot-4-development`。`resume` / `fork` 之后靠请求头里保留的 `godot_*` 声明恢复，不需要重新加载。
-- 机制换成了 0.3 的写法：工具注册进独立的 `AgentToolRegistry`，再按 agent 用 `set(agent, names)` 声明它当下能看到哪些名字（0.2 的 `register(tool, { when })` 单步条件已被 DSH 移除）。因此门禁是**按 agent 生效**的：模型在别的会话里没加载过技能，那个会话就看不到这些工具，也不为它们付 token。
+- 机制换成了 0.4 的写法：工具注册进独立的 `AgentToolRegistry`，再按 agent 用 `set(agent, names)` 声明它当下能看到哪些名字（0.2 的 `register(tool, { when })` 单步条件已被 DSH 移除）。因此门禁是**按 agent 生效**的：模型在别的会话里没加载过技能，那个会话就看不到这些工具，也不为它们付 token。
 - 约束与工具由同一份状态驱动。宿主没有 `skills` 服务时自动退回常驻提示词小节 + 工具始终可见，行为与旧版一致。`skills` 是可选依赖，不在入口的 `inject` 数组里——缺少它不会让插件整行静默不加载。
 - 兜底四条：`skills` 服务缺失、技能注册失败、`skill` 工具本身不可见、技能注册成功但加载失败——任何一条都会把名单恢复成「全部工具」。宁可多花钱，也不让插件变砖。
 
@@ -346,6 +345,16 @@ mcp_interaction_server.gd (137 行：extends、_ready / _process / _physics_proc
 
 验证：`npm test` **262 条全部通过**（新增 `fixes-034.test.mjs` 12 条）；`npm run check` 通过；Godot 4.8.stable 实机脚本 `scripts/test/fixes_034.gd` 验证 `:=` on Variant 自动修正并返回 7、单行分号自动拆行返回预期值且 `lenient:false` 仍报 `single_line_compound`、无 `auto_fixed_code` 残留分号、原合法片段不误标自动修复、`scratch` 跨 eval 保留/合并/清空、Camera2D 平滑检测/默认重置/`false` 提示全部 PASS；`scripts/test/fixes_032.gd`（单行分号用例改传 `lenient:false` 验证严格模式）与 `scripts/test/fixes_033.gd` 原有实机回归全部 PASS。
 
+### 第十二轮：DSH 0.4 迁移与插件显示元数据（0.3.5）
+
+`0.3.5` 仍是在 **`0.3.0` 基线**之上的补丁小版本，但 DSH 基线升到 **`^0.4.0-rc.1`**（不再兼容 DSH 0.3），游戏内协议 **`protocol: 9`** 不变。
+
+- **DSH 0.4 更新指南迁移**：入口 `inject` 移除已迁到 `std:timer` 的未使用 `timer` 服务，`Config.godotPath` 直接使用 schemastery 3.21 的 `.volatile()`；`@deepseek-ai/dsh-tools` peer 改为 `^0.4.0-rc.1`、`@deepseek-ai/schemastery` 改为 `^3.21.0`；`ctx.tools.include(registry)` 经 `ctx.effect` 持有 disposer；`user://` 日志体积告警按 0.4 的 `fs.resolve()` + `fs.stat(target)` 调用。
+- **package.json 与显示元数据修复**：`exports` 补齐 `./icon`、`./locale/*.json`、`./package.json`，`files` 加入 `icon.svg` 与 `locale/*.json`，新增 `icon` 字段；插件页不再回退为空描述或默认图标。
+- **图标与简介**：新增原创 36×36 透明矢量图标 `icon.svg`（拱桥 + 播放三角形，表达 DSH ↔ Godot 桥接），以及 `locale/en.json`、`locale/zh.json` 中的 `meta.title` / `meta.description`。
+
+验证：`npm test` **267 条全部通过**（新增 `dsh040-upgrade.test.mjs` 5 条；`docs.test.mjs` 的 `gen-docs --check` 子进程在受限沙箱中无法 spawn，已直接运行 `node scripts/gen-docs.mjs --check` 验证一致）；`npm run check` 通过；用 DSH 0.4.0-rc.1 自带 `evaluatePluginCompatibility` 校验无未满足要求，`readPluginMeta` 正确读出中英文标题/简介与图标；临时 profile 安装并启动 DSH 0.4.0-rc.1 无插件禁用/跳过告警，组合配置包含 `tool-dsh-godot-bridge` 行。
+
 ### 未覆盖
 
 `multiplayer` 的完整双向互通（服务端 ↔ 客户端）、`rpc`、导出分支、XR 与移动端、长时间稳定性（单轮最长约 50 分钟）、编辑器内运行与独立运行的行为差异。
@@ -384,7 +393,7 @@ mcp_interaction_server.gd (137 行：extends、_ready / _process / _physics_proc
 
 ```bash
 npm run check     # 插件契约检查
-npm test          # 回归测试（参数封装 + await_signal + 激活门禁 + 批量命令 + 路径/截图/eval 运行时 + 启动参数/退出报告/序列工具 + 日志诊断/合并 + 输出整形与测试计划 + JSON/校验/工程生成 + 0.3.2/0.3.3/0.3.4 反馈修复，共 262 条）
+npm test          # 回归测试（参数封装 + await_signal + 激活门禁 + 批量命令 + 路径/截图/eval 运行时 + 启动参数/退出报告/序列工具 + 日志诊断/合并 + 输出整形与测试计划 + JSON/校验/工程生成 + 0.3.2/0.3.3/0.3.4 反馈修复 + DSH 0.4 迁移契约，共 267 条）
 npm run docs:params   # 从服务端源码重新生成命令/动作索引
 
 # 需要本机 Godot 的实机回归（信号参数传递；本项目在 4.8 上验证）

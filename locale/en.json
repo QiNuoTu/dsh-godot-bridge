@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Godot Bridge",
+    "description": "Drive a local Godot 4 game from DeepSeek Harness through a TCP bridge: inspect and edit scenes, inject input, capture screenshots, run or export projects, and load the bundled Godot skills on demand."
+  }
+}

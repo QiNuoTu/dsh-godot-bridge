@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Godot 桥接",
+    "description": "在 DeepSeek Harness 中通过 TCP 桥驱动本机 Godot 4 游戏：检视与搭建场景、注入输入、截图复核、运行与导出项目，并按需加载随包 Godot 技能。"
+  }
+}

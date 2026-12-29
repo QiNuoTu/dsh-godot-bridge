@@ -1,5 +1,5 @@
 /**
- * godot-bridge — 能力激活层（DSH 0.3 版）
+ * godot-bridge — 能力激活层（DSH 0.4 版）
  * ========================================
  * 决定「Godot 相关内容何时进入上下文」。两件事放进同一个模块，因为它们是
  * 同一个判断的两面，必须共享同一份状态：
@@ -8,13 +8,11 @@
  *      skill——`godot-bridge`（工具操作契约）与 `godot-4-development`（上游
  *      知识包，见 lib/skills.mjs），并撤销 runtime 预注册的常驻小节；没有
  *      该服务则保持常驻（不退化）。
- *   2. **工具**：12 个 `godot_*` 工具只在技能加载成功之后才对模型可见。
+ *   2. **工具**：16 个 `godot_*` 工具只在技能加载成功之后才对模型可见。
  *      否则无关任务每轮都在为一整套工具 schema 付费——那是比提示词大一个
  *      量级的开销。
  *
- * 0.3 的可见性模型与 0.2 根本不同：`ctx.tools.register(tool, { when })` 里的
- * 单步激活条件已随 `ResolvedToolSet` / `ToolActivationContext` 一起移除
- * （见官方 docs/upgrade-guide/v0.2.3-alpha.2/tool-registry-roots）。替代写法是
+ * DSH 0.4 的可见性模型：`ctx.tools.register(tool, { when })` 的单步激活条件已移除。替代写法是
  * `AgentToolRegistry`：把工具注册进这个独立注册表，再用 `set(agent, names)`
  * 逐个 agent 声明它当下能看到哪些工具；入口把它 `include()` 进 `ctx.tools`。
  * 于是「按 agent 收窄」这件事从「每步问一次条件」变成「状态变化时推一次
