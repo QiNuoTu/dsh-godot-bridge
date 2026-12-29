@@ -2,8 +2,8 @@
 
 > 本文档由 `scripts/gen-docs.mjs` 从工具定义源码、`plugin/command-spec.json`、`plugin/lib/constants.mjs` 与 `plugin/godot_operations.gd` 自动生成，请勿手改。工具参数、动作分支或命令说明变更后，运行 `npm run docs:api` 重新生成。
 
-- **当前版本**：`0.3.5`（0.x 系列，0.3.5 为补丁版）
-- **DSH 兼容基线**：`dsh ^0.4.0-rc.1`，`@deepseek-ai/dsh-tools ^0.4.0-rc.1`，Node `^24.22.3 || >=26.13.1`
+- **当前版本**：`0.3.6`（0.x 系列，0.3.6 为补丁版）
+- **DSH 兼容基线**：`dsh >=0.4.0-rc.1 <0.6.0`，`@deepseek-ai/dsh-tools >=0.4.0-rc.1 <0.6.0`，Node `^24.22.3 || >=26.13.1`
 - **游戏内桥协议**：`protocol: 9`（TCP `127.0.0.1:9090` 起，换行分隔 JSON）
 - 相关文档：[给其他 AI / Agent 的兼容接入说明](./agent-compatibility.md) · [文件与目录文档](./file-structure.md)
 

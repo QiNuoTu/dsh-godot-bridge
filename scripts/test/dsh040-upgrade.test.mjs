@@ -10,9 +10,9 @@ import { fileURLToPath } from 'node:url'
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..')
 const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'))
 
-test('DSH 0.4 基线与 peer 依赖声明不再接受 0.3', () => {
-  assert.equal(pkg.engines.dsh, '^0.4.0-rc.1')
-  assert.equal(pkg.peerDependencies['@deepseek-ai/dsh-tools'], '^0.4.0-rc.1')
+test('DSH 0.4~0.5 兼容范围与 peer 依赖声明不再接受 0.3', () => {
+  assert.equal(pkg.engines.dsh, '>=0.4.0-rc.1 <0.6.0')
+  assert.equal(pkg.peerDependencies['@deepseek-ai/dsh-tools'], '>=0.4.0-rc.1 <0.6.0')
   assert.equal(pkg.peerDependencies['@deepseek-ai/schemastery'], '^3.21.0')
 })
 

@@ -1,6 +1,6 @@
 {
   "name": "dsh-godot-bridge",
-  "version": "0.3.5",
+  "version": "0.3.6",
   "description": "在 DeepSeek Harness 中通过 TCP 桥驱动本机 Godot 4 游戏：检视与搭建场景、注入输入、截图复核、运行与导出项目，并按需加载随包 Godot 技能。",
   "license": "MIT",
   "icon": "./icon.svg",
@@ -41,11 +41,11 @@
     "docs:api": "node scripts/gen-docs.mjs"
   },
   "engines": {
-    "dsh": "^0.4.0-rc.1",
+    "dsh": ">=0.4.0-rc.1 <0.6.0",
     "node": "^24.22.3 || >=26.13.1"
   },
   "peerDependencies": {
-    "@deepseek-ai/dsh-tools": "^0.4.0-rc.1",
+    "@deepseek-ai/dsh-tools": ">=0.4.0-rc.1 <0.6.0",
     "@deepseek-ai/schemastery": "^3.21.0"
   },
   "peerDependenciesMeta": {

@@ -1,6 +1,6 @@
 # 文件与目录文档
 
-> 本文档说明 `dsh-godot-bridge`（版本 `0.3.5`）仓库各目录与文件的职责、相互依赖关系、发布时哪些文件会被打包，以及修改时应该去哪个文件。
+> 本文档说明 `dsh-godot-bridge`（版本 `0.3.6`）仓库各目录与文件的职责、相互依赖关系、发布时哪些文件会被打包，以及修改时应该去哪个文件。
 >
 > 工具与命令 API 见 [API 参考](./api-reference.md)，其他 Agent 接入见 [兼容接入说明](./agent-compatibility.md)。
 
@@ -61,7 +61,7 @@ dsh-godot-bridge/
 
 | 文件 / 目录 | 职责与注意事项 |
 | --- | --- |
-| `package.json` | `"type": "module"`（插件 Node 半全部 ESM）；`main` / `exports["."]` 指向 `./plugin/dsh-godot-bridge.mjs`；`exports["./client"]` 指向 `./client/client.js`；另导出 `./icon`、`./locale/*.json`、`./package.json` 供插件管理器读取图标与中英文简介。`icon` 指向 `./icon.svg`，`files` 包含 `locale/*.json` 与 `icon.svg`。`dsh.bundle.patch = "./cordis.patch.yml"`，`dsh.client = { platform: "web", immediately: true, inject: ["@deepseek-ai/dsh-client-locale"] }`。`engines.dsh` 为 `^0.4.0-rc.1`（不再兼容 DSH 0.3），`engines.node` 为 `^24.22.3 \|\| >=26.13.1`。依赖：`ajv`（测试计划 schema 校验）；peer：`@deepseek-ai/dsh-tools`（`^0.4.0-rc.1`）与 `@deepseek-ai/schemastery`（`^3.21.0`）。脚本：`check`、`test`、`docs:params`、`docs:api`。 |
+| `package.json` | `"type": "module"`（插件 Node 半全部 ESM）；`main` / `exports["."]` 指向 `./plugin/dsh-godot-bridge.mjs`；`exports["./client"]` 指向 `./client/client.js`；另导出 `./icon`、`./locale/*.json`、`./package.json` 供插件管理器读取图标与中英文简介。`icon` 指向 `./icon.svg`，`files` 包含 `locale/*.json` 与 `icon.svg`。`dsh.bundle.patch = "./cordis.patch.yml"`，`dsh.client = { platform: "web", immediately: true, inject: ["@deepseek-ai/dsh-client-locale"] }`。`engines.dsh` 为 `>=0.4.0-rc.1 <0.6.0`（覆盖 DSH 0.4.x 与 0.5.x，不再兼容 DSH 0.3），`engines.node` 为 `^24.22.3 \|\| >=26.13.1`。依赖：`ajv`（测试计划 schema 校验）；peer：`@deepseek-ai/dsh-tools`（`>=0.4.0-rc.1 <0.6.0`）与 `@deepseek-ai/schemastery`（`^3.21.0`）。脚本：`check`、`test`、`docs:params`、`docs:api`。 |
 | `cordis.patch.yml` | 插件 bundle 被 DSH 加载时合并的补丁层，只有一条 `insert: [{ id: tool-dsh-godot-bridge, name: dsh-godot-bridge }]`。`check-plugin-contract.mjs` 会校验它引用了包名 `dsh-godot-bridge`。 |
 | `project.godot` | 最小 Godot 工程描述（`config/name="godot-bridge tests"`，`config/features=PackedStringArray("4.8")`）。它让插件目录自身可被 Godot 识别为工程，便于对 `.gd` 做编译检查、让 `assets/` 图片产生 `.import` 与 `.gd.uid` 元数据。**插件运行不需要用户工程引用它**。 |
 | `.gitignore` | 忽略 `node_modules/`、`.godot/`、`*.tgz`、`.investigate/`（本地诊断草稿、打包产物与 Release notes 草稿）、`assets/banner_plain.jpg` 等。 |
@@ -256,7 +256,7 @@ dsh-godot-bridge/
 
 1. **工具与参数层测试**：
    - `tool-schema.test.mjs`：按 DSH 0.4 `ParameterSchemaSpec` 编译规则检查全部 16 个工具参数 schema（防 `required` 数组、`anyOf`、缺 `additionalProperties` 回归），并锁定 `movie` 和 `page.path` 编译结果。
-   - `dsh040-upgrade.test.mjs`：锁定 DSH 0.4 迁移——`engines.dsh`/peer 基线、入口不再注入已迁移的 `timer` 服务、`package.json` 导出 `./icon`/`./locale/*.json`/`./package.json`、图标与中英文简介文件存在且可读。
+   - `dsh040-upgrade.test.mjs`：锁定 DSH 0.4 迁移与 0.4~0.5 兼容范围——`engines.dsh`/peer 基线、入口不再注入已迁移的 `timer` 服务、`package.json` 导出 `./icon`/`./locale/*.json`/`./package.json`、图标与中英文简介文件存在且可读。
    - `docs.test.mjs`：运行 `gen-docs.mjs --check` 确保 API 文档同步；检查三份 `docs/` 文档存在且 `README.md` 链接可达、`package.json` `files` 含 `docs/`。
    - `tool-args.test.mjs`：验证工具声明的参数确实传到了游戏命令 `params`（防声明了 `save_path` 却没接线）。
    - `command-spec.test.mjs`、`project-op.test.mjs`、`launch-options.test.mjs`、`project-path.test.mjs`、`project-create.test.mjs`、`sequence-tool.test.mjs`、`screenshot-output.test.mjs`、`output-shape.test.mjs`、`diagnostics.test.mjs`。

@@ -2,8 +2,8 @@
 
 # dsh-godot-bridge
 
-[![version](https://img.shields.io/badge/version-0.3.5-58a6ff?style=flat-square)](https://github.com/QiNuoTu/dsh-godot-bridge/releases)
-[![DSH](https://img.shields.io/badge/DSH-0.4.0%20rc.1-1f6feb?style=flat-square)](https://github.com/deepseek-ai/deepseek-harness)
+[![version](https://img.shields.io/badge/version-0.3.6-58a6ff?style=flat-square)](https://github.com/QiNuoTu/dsh-godot-bridge/releases)
+[![DSH](https://img.shields.io/badge/DSH-0.4.0%20~%200.5.0-1f6feb?style=flat-square)](https://github.com/deepseek-ai/deepseek-harness)
 [![Godot](https://img.shields.io/badge/Godot-4.8-478cbf?style=flat-square&logo=godotengine&logoColor=white)](https://godotengine.org)
 [![license](https://img.shields.io/badge/license-MIT-3fb950?style=flat-square)](LICENSE)
 [![based on](https://img.shields.io/badge/based%20on-Smalldy%2Fgodot--bridge-8b949e?style=flat-square)](https://github.com/Smalldy/godot-bridge)
@@ -23,7 +23,20 @@ DSH 插件：**Godot 4.x 全栈游戏开发**。让 AI 通过 TCP 交互服务�
 - **[API 文档](docs/api-reference.md)**：插件导出与宿主接口、环境变量、16 个 `godot_*` 工具的完整参数表与说明、126 条游戏内 TCP 命令的键/action/枚举/语义约定、无头静态操作与工程分支白名单（由 `npm run docs:api` 自动生成）。
 - **[文件文档](docs/file-structure.md)**：仓库目录与文件职责、服务端 `base.gd` + 20 个领域模块的继承链与命令归属、npm 打包白名单、生成脚本与测试套件说明。
 
-> 版本线说明：插件版本为 **0.x 系列**——**`0.3.0`** 是 TCP 服务端模块化拆分的正式基线（此前误标为 `3.0.0`），**`0.3.1`** 修复 DSH 0.3 参数 schema 校验导致的插件启用失败并补齐上述三份文档，**`0.3.2`** 修复真实使用反馈（`wait_frames` 别名、batch 整体 `success`、断言报错与 `store` 变量、eval 场景上下文与单行分号、`CPUParticles` 等），**`0.3.3`** 修复使用反馈（`click` 补齐按住状态的 motion 事件、新建项目自动 `--import`、`godot_screenshot` 默认落盘只回轻量路径），**`0.3.4`** 继续吸收使用反馈（eval 宽松预处理与常见错误提示、持久 `scratch` 字典、精简工具描述并拆出 `godot_eval` / `godot_wait_frames` 短工具、一页 cheat sheet、截图前自动重置 Camera2D 平滑、默认超时自适应），**`0.3.5`** 按 DSH 0.4 更新指南迁移到 DSH 0.4 基线（`^0.4.0-rc.1`，不再兼容 0.3）、修复 `package.json` 的显示元数据导出并补齐插件图标与中英文简介。游戏内协议 `protocol: 9` 保持不变。
+> 版本线：插件保持 **0.x** 系列，**`0.3.0`** 为 TCP 服务端模块化基线，当前 **`0.3.6`**（DSH 兼容 `>=0.4.0-rc.1 <0.6.0`，游戏内协议 `protocol: 9` 不变）。
+
+<details>
+<summary>完整版本演进（0.3.0 → 0.3.6）</summary>
+
+- **0.3.0**：TCP 服务端模块化拆分基线（此前误标为 `3.0.0`）。
+- **0.3.1**：修复 DSH 0.3 参数 schema 校验导致的插件启用失败并补齐三份文档。
+- **0.3.2**：修复真实使用反馈（`wait_frames` 别名、batch 整体 `success`、断言报错与 `store` 变量、eval 场景上下文与单行分号、`CPUParticles` 等）。
+- **0.3.3**：修复使用反馈（`click` 补齐按住状态的 motion 事件、新建项目自动 `--import`、`godot_screenshot` 默认落盘只回轻量路径）。
+- **0.3.4**：继续吸收使用反馈（eval 宽松预处理与常见错误提示、持久 `scratch` 字典、精简工具描述并拆出 `godot_eval` / `godot_wait_frames` 短工具、cheat sheet、截图前自动重置 Camera2D 平滑、默认超时自适应）。
+- **0.3.5**：按 DSH 0.4 更新指南迁移到 DSH 0.4 基线（`^0.4.0-rc.1`，不再兼容 0.3）、修复 `package.json` 显示元数据导出、补齐图标与中英文简介。
+- **0.3.6**：将 DSH 兼容范围放宽到 `>=0.4.0-rc.1 <0.6.0`（覆盖 0.4.x 与 0.5.x），重制 README 头图，并折叠 README 长章节。
+
+</details>
 
 从规划、写代码、搭场景，到调试、截图复核、导出发布，一个插件覆盖整条流程——不是只有一堆远程控制命令。
 
@@ -37,12 +50,12 @@ DSH 插件：**Godot 4.x 全栈游戏开发**。让 AI 通过 TCP 交互服务�
 
 | | |
 |---|---|
-| DSH | **≥ 0.4.0-rc.1，< 0.5.0** |
+| DSH | **≥ 0.4.0-rc.1，< 0.6.0** |
 | Godot | 4.x（在 **4.8.stable** 上测试） |
 | Node | ≥ 24.22.3（或 ≥ 26.13.1）——DSH 0.4 自身的要求 |
 
-> **插件 0.3.5 起只支持 DSH 0.4.0-rc.1 及以上 0.4.x，不再兼容 DSH 0.3 及更早版本。** DSH 0.4 将官方服务迁入 `std` 命名空间（`timer` → `std:timer`，本插件已移除未使用的 timer 注入）并延续按 agent 声明的 `AgentToolRegistry`。
-> `engines.dsh` 声明为 `^0.4.0-rc.1`——装到 0.3.x 或更早版本上会被 DSH 明确拒绝，而不是半残地跑起来。
+> **插件 0.3.5 起只支持 DSH 0.4 基线；0.3.6 进一步放宽到 `>=0.4.0-rc.1 <0.6.0`（覆盖 0.4.x 与 0.5.x），仍不再兼容 DSH 0.3 及更早版本。** DSH 0.4 将官方服务迁入 `std` 命名空间（`timer` → `std:timer`，本插件已移除未使用的 timer 注入）并延续按 agent 声明的 `AgentToolRegistry`。
+> `engines.dsh` 声明为 `>=0.4.0-rc.1 <0.6.0`——装到 0.3.x 或更早版本上会被 DSH 明确拒绝，而不是半残地跑起来；0.4.x / 0.5.x 均可加载。
 > 仍使用 DSH 0.3 的部署请留在 **0.3.4**（`npm i dsh-godot-bridge@0.3.4`）。
 
 ## 安装
@@ -68,6 +81,9 @@ dsh plugin --profile web add github:QiNuoTu/dsh-godot-bridge
 
 重启 DSH 后设置一次引擎路径——插件页 → dsh-godot-bridge → **Godot 可执行文件路径**，或让模型调用 `godot_set_engine_path`。本项目测试用的就是 Steam 版 4.8：`D:\SteamLibrary\steamapps\common\Godot Engine\godot.windows.opt.tools.64.exe`。
 
+<details>
+<summary>历史升级须知（0.1.x → 0.3.0）</summary>
+
 > 升级到 0.1.7 之后请重启 DSH 并重新 `godot_run_project`：游戏内 autoload 协议升到了 4，旧实例会被明确拒绝而不是静默接管。
 >
 > 从 0.1.x 升到 0.2.0 时同样要重启 DSH：DSH 侧要从 0.2.2/0.2.3 升到 0.3.0，插件的注册方式也换了一套（见上面的黄色说明）。工具名、参数、返回值都没变，技能与开关行为也没变。
@@ -77,6 +93,8 @@ dsh plugin --profile web add github:QiNuoTu/dsh-godot-bridge
 > 0.3.0 升到 0.4.0：重启 DSH 并重新 `godot_run_project` 重写 autoload 即可；协议仍是 8，工具名与既有参数不变。`godot_command` 新增 `wait_for` / `state` / `ui` / `clip` 四条命令，并在 `pause_game` / `step_frames` / `await_signal` / `key_press` / `screenshot` / `capture_sequence` / `get_scene_tree` / `profile` / `run_sequence` 上增加可选参数（旧的调用方式与回执字段保持兼容）。
 >
 > 0.2.3（回到 2.0 基线的小版本号，全量合并 codex 分支能力）：协议升到 **9**。`godot_run_project` 改为**非侵入外部启动器**（`--script launch.gd`），不再向你的工程写入 `autoload/mcp_interaction_server.gd` 或修改 `project.godot`；`user://` 默认隔离为 `session` 模式（Windows 默认 `background:true` 在私有非输入桌面运行并隔离光标，不抢鼠标、静音、限 60 FPS）。若需沿用可见窗口或共享真实存档，传 `background:false` / `user_data:"shared"`。升级后重启 DSH 并重新 `godot_run_project`（协议低于 9 的旧实例会被明确拒绝）。
+
+</details>
 
 ## 工具
 
@@ -121,7 +139,12 @@ dsh plugin --profile web add github:QiNuoTu/dsh-godot-bridge
 
 **一轮开发完成后关闭后台引擎。** 不再需要运行时验证时调用 `godot_stop_project`，别把插件启动的 Godot 留在后台；接管的外部实例由用户在编辑器按 F8 或游戏内退出。
 
-## 实测
+## 实测与版本演进
+
+最新 **`0.3.6`**：DSH 兼容范围放宽到 `>=0.4.0-rc.1 <0.6.0`（0.4.x / 0.5.x）；`0.3.5` 完成 DSH 0.4 迁移、图标与显示元数据修复。
+
+<details>
+<summary>展开全部实测、性能数据与 0.1–0.3.6 版本演进</summary>
 
 独立测试工程（**Godot 4.8.stable**（Steam 版 `godot.windows.opt.tools.64.exe`）、Forward+、RTX 3060），全程只用 `godot_*` 工具驱动，不打开编辑器、不手改工程文件。验证方式是「改一次值 → 截一张图 → 看图确认」——回执说 success 不算数，画面变了才算。
 
@@ -355,11 +378,22 @@ mcp_interaction_server.gd (137 行：extends、_ready / _process / _physics_proc
 
 验证：`npm test` **267 条全部通过**（新增 `dsh040-upgrade.test.mjs` 5 条；`docs.test.mjs` 的 `gen-docs --check` 子进程在受限沙箱中无法 spawn，已直接运行 `node scripts/gen-docs.mjs --check` 验证一致）；`npm run check` 通过；用 DSH 0.4.0-rc.1 自带 `evaluatePluginCompatibility` 校验无未满足要求，`readPluginMeta` 正确读出中英文标题/简介与图标；临时 profile 安装并启动 DSH 0.4.0-rc.1 无插件禁用/跳过告警，组合配置包含 `tool-dsh-godot-bridge` 行。
 
+### 第十三轮：兼容范围放宽、头图重制与 README 折叠（0.3.6）
+
+`0.3.6` 仍是在 **`0.3.0` 基线**之上的补丁小版本：DSH 兼容范围由 `^0.4.0-rc.1` 放宽为 `>=0.4.0-rc.1 <0.6.0`（覆盖 0.4.x 与 0.5.x），peer `@deepseek-ai/dsh-tools` 同步放宽；重制 README 头图并更新图标、版本与兼容范围标注；将 README 中的历史升级须知、实测与版本演进、上游修复与迁移对照折叠为 `<details>`，常用安装、工具与规则保持可见。游戏内协议 **`protocol: 9`** 不变。
+
+验证：`npm run check` 通过；267 条单元测试全部通过（`dsh040-upgrade.test.mjs` 断言同步更新为 `>=0.4.0-rc.1 <0.6.0`）；`node scripts/gen-docs.mjs --check` 一致。
+
 ### 未覆盖
 
 `multiplayer` 的完整双向互通（服务端 ↔ 客户端）、`rpc`、导出分支、XR 与移动端、长时间稳定性（单轮最长约 50 分钟）、编辑器内运行与独立运行的行为差异。
 
+</details>
+
 ## 相对上游的修复
+
+<details>
+<summary>展开完整修复列表</summary>
 
 - `godot_run_headless` 可用（上游报 `subprocess is not defined`）
 - `await_signal` 改为非阻塞两段式（`await_signal` → `await_signal_poll`），并回传信号实参
@@ -374,7 +408,12 @@ mcp_interaction_server.gd (137 行：extends、_ready / _process / _physics_proc
 - `environment` 的 `set` 分支写进 actions（此前只声明 `get`，按 spec 传 `get` 带参数会静默无变化）；拼错的 action 现在明确报错，不再被当成 `set`
 - 未知参数键在回执里以 `warnings` 报出（此前被 `params.has()` 静默跳过，`success: true` 让人以为设上了）
 
+</details>
+
 ## 从 DSH 0.2 迁移过来（0.2.0 的破坏性变更）
+
+<details>
+<summary>展开迁移对照表</summary>
 
 按官方 `docs/upgrade-guide/v0.2.3-alpha.2/tool-registry-roots` 与 `v0.2.3-alpha.1/node-24-22-3` 两条指南处理，逐条对照如下：
 
@@ -389,11 +428,13 @@ mcp_interaction_server.gd (137 行：extends、_ready / _process / _physics_proc
 
 对使用者可见的变化只有一条：**0.2.0 要求 DSH ≥ 0.3.0**。工具名、参数、回执字段、技能名、配置项（`godotPath`）全部不变。
 
+</details>
+
 ## 开发
 
 ```bash
 npm run check     # 插件契约检查
-npm test          # 回归测试（参数封装 + await_signal + 激活门禁 + 批量命令 + 路径/截图/eval 运行时 + 启动参数/退出报告/序列工具 + 日志诊断/合并 + 输出整形与测试计划 + JSON/校验/工程生成 + 0.3.2/0.3.3/0.3.4 反馈修复 + DSH 0.4 迁移契约，共 267 条）
+npm test          # 回归测试（参数封装 + await_signal + 激活门禁 + 批量命令 + 路径/截图/eval 运行时 + 启动参数/退出报告/序列工具 + 日志诊断/合并 + 输出整形与测试计划 + JSON/校验/工程生成 + 0.3.2/0.3.3/0.3.4 反馈修复 + DSH 0.4 迁移与 0.4~0.5 兼容范围契约，共 267 条）
 npm run docs:params   # 从服务端源码重新生成命令/动作索引
 
 # 需要本机 Godot 的实机回归（信号参数传递；本项目在 4.8 上验证）
@@ -401,6 +442,9 @@ $GODOT --headless --path . --script scripts/test/signal_arity.gd
 ```
 
 ## 致谢
+
+<details>
+<summary>展开完整致谢</summary>
 
 本插件基于上下游项目的工作：
 
@@ -410,6 +454,8 @@ $GODOT --headless --path . --script scripts/test/signal_arity.gd
 - **[DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)** —— 插件所依赖的宿主框架，以及 `skills` / `tools` / `systemPrompt` 的服务契约。
 - **[KKqqCat/codex-godot-bridge](https://github.com/KKqqCat/codex-godot-bridge)** —— 基于本项目衍生的 Codex 专用姊妹版本（同样在 [Smalldy/godot-bridge](https://github.com/Smalldy/godot-bridge) 之上演进）。本项目先后从它那里吸收合并了大量关键设计：`pause_game` 深度冻结/`inspect` 与冻结态 `step_frames`、`await_signal` 当帧暂停与 `wait_for` 条件等待、`state` 属性快照与恢复、`ui` 标准控件语义操作与 `uv` 点击、`key_press` 和弦输入、`clip` 前后帧滚动缓存与静音 MJPEG AVI、`screenshot` 像素探针/`compare_to` 与 `capture_sequence` 联系表、`get_scene_tree` 紧凑行视图与快照差异、`profile` 事件时间线/标记/基线对比、`eval` 编译槽复用与缩进归一化；以及 **0.2.3** 并入的非侵入 `--script` 外部启动器、`user_data` 存档隔离、Windows 私有桌面与光标隔离守卫、测试计划（模板/`dry_run`/强类型与视觉断言/失败取证/`report.json`）、输出整形与游标分页、64 位整数精确处理与录像 AVI 封装校验。在此向作者 **KKqqCat** 致以诚挚谢意。
   - **宿主选择引导**：**Codex 用户请直接前往 [KKqqCat/codex-godot-bridge](https://github.com/KKqqCat/codex-godot-bridge)**，按其 README 完成 Codex 的 MCP 注册与安装（它原生维护 Codex stdio 服务与接入脚本）；**DSH 用户继续使用本仓库**。两边都在各自宿主的原生工具链里发挥最佳效果，无需互相替代。
+
+</details>
 
 ## 许可证
 

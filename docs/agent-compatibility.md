@@ -4,7 +4,7 @@
 >
 > 目标：让你在不破坏用户工程、不抢占连接、不杀错进程、不绕过宿主沙盒的前提下，稳定驱动 Godot 4.x。
 >
-> 版本与协议基准：插件 **`0.3.5`**（`0.3.0` 为模块化基线；`0.3.5` 迁移到 DSH 0.4 基线、补齐图标与中英文简介并修复 `package.json` 显示元数据导出） · 游戏内桥协议 **`protocol: 9`** · DSH 基线 **`^0.4.0-rc.1`**。
+> 版本与协议基准：插件 **`0.3.6`**（`0.3.0` 为模块化基线；`0.3.5` 迁移到 DSH 0.4 基线并补齐图标与显示元数据；`0.3.6` 将 DSH 兼容范围放宽到 0.4~0.5） · 游戏内桥协议 **`protocol: 9`** · DSH 基线 **`>=0.4.0-rc.1 <0.6.0`**。
 
 - 完整工具与命令参数表见 [API 参考](./api-reference.md)，仓库文件职责见 [文件文档](./file-structure.md)。
 - 本文按接入路径分四章：**A. 在 DSH 中通过 `godot_*` 工具使用**（最省心） → **B. 外部 Agent 直连游戏内 TCP 桥（不经 DSH）** → **C. 在 DSH 内与其他插件/agent 并存互操作** → **D. 协议字段、类型编码与排错手册**。任何接入方式都建议先读第 D 章的“铁律”。
@@ -32,9 +32,9 @@ For agents that prefer English instructions, this block summarizes the non-negot
 ### A.1 安装、基线与组合行
 
 - 包名：`dsh-godot-bridge`（GitHub `QiNuoTu/dsh-godot-bridge`）。安装：`dsh plugin --profile <profile> add github:QiNuoTu/dsh-godot-bridge`（或 `dsh plugin add ...`）。
-- DSH 引擎基线：`^0.4.0-rc.1`（DSH 0.4 工具注册表 `AgentToolRegistry` 体系；不再兼容 DSH 0.3 及更早版本）。
+- DSH 引擎基线：`>=0.4.0-rc.1 <0.6.0`（覆盖 DSH 0.4.x 与 0.5.x，DSH 0.4 工具注册表 `AgentToolRegistry` 体系；不再兼容 DSH 0.3 及更早版本）。
 - Node 引擎要求：`^24.22.3 || >=26.13.1`。
-- Peer 依赖：`@deepseek-ai/dsh-tools`（`^0.4.0-rc.1`）与 `@deepseek-ai/schemastery`（`^3.21.0`）。
+- Peer 依赖：`@deepseek-ai/dsh-tools`（`>=0.4.0-rc.1 <0.6.0`）与 `@deepseek-ai/schemastery`（`^3.21.0`）。
   - **特别注意 linked 安装的 peer 声明**：如果通过符号链接 / `link:` 挂载本仓库（其真实路径在 profile `node_modules` 之外），宿主 `routeLinked` 只从插件自己的 `peerDependencies` 解析 `@deepseek-ai/*`。本插件已在 `package.json` 声明这两个 peer；**不要删 `peerDependencies` 里的声明**。可运行 `npm run check`（`scripts/check-plugin-contract.mjs`）静态验证。
 
 `cordis.patch.yml`（bundle 自带）插入的行是：

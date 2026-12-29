@@ -13,7 +13,7 @@
  *   lib/    能力层（进程 / 端口 / TCP 桥 / 无头操作 / 项目文件 / 配置 / 激活）
  *   tools/  工具定义（按域分组）
  *
- * 兼容基线：DSH 0.4（`engines.dsh: ^0.4.0-rc.1`），不再兼容 DSH 0.3。
+ * 兼容基线：DSH 0.4 ~ 0.5（`engines.dsh: >=0.4.0-rc.1 <0.6.0`），不再兼容 DSH 0.3。
  * 注册：工具进的是 `AgentToolRegistry`，不是 `ctx.tools` 本身。
  *   注册表自己持有定义，`set(agent, names)` 声明某个 agent 当下能看到哪些，
  *   入口再把它 include 进 `ctx.tools`。名单由 lib/activation.mjs 决定。
